@@ -492,5 +492,72 @@ event's pre-end spawns draining linearly):
 ## 11. Not included
 
 Loading a shared modifier file; retroactive correction; detection in the
-offline script by cell (the events log carries no per-cell agreements; the
-script stays per scope).
+offline script by cell (the Python script stays per scope; per-cell replay
+is `tools/modreplay`, §12).
+
+## 12. Diagnostics: verify a run, design the next rules (2026-11-24)
+
+With `[derivation_events]` on, the log must answer two questions after an
+event: did the learner do the right thing (what it decided, when, and which
+published values were wrong), and would other rules have done better (the
+learner's real code re-run on the same input). The log stays opt-in and
+keeps its privacy rules (level-14 cells, salted hashes, no raw ids or
+coordinates). Nothing new runs on the decode path beyond copying a few of
+the record's fields into the check it already builds.
+
+**Check rows.** Every row for an encounter check carries:
+- `first`: the decode site's first-encounter gate (the learner's input;
+  computed whenever the log or the learner is on);
+- `zone`: the IANA zone of its cell (the learner's zone, not only the UTC
+  offset);
+- `published` (first encounters of a record that existed before this
+  message only): what the record held before the encounter: IVs present,
+  level, move 1, move 2, size (0 = absent). It is what Golbat had published
+  for that spawn.
+
+A check that agrees is written (kind `check`, same fields as a deviation)
+when `checks = "all"`, or when it has `published` values that differ from
+the base derivation in any dimension (a modifier changed or withheld one,
+so its agreement is the evidence that the change was wrong).
+`checks = "deviations"` (default) writes only those and the deviations; `"all"`
+writes every check, which is what replaying the learner needs (its zone
+record is built from agreements with cells), and a `sighting` row (time,
+zone, cell, species, form, strong) for every first sighting sent to the
+learner. Summaries are unchanged.
+
+**Learner trace.** With the learner and the log both on, the learner's
+decisions are rows of kind `modifier`, written by the events writer from
+its own queue (drop and count, never blocking the learner):
+- `start` (once per learner start: the thresholds);
+- `candidate`, `confirmed`, `ended` (with reason);
+- `zone_wide_on`, `zone_wide_off` (with the verdict: fresh entries,
+  matches, matching cells, and for off the lost reason);
+- `paused`, `unpaused`;
+- `excluded`, `readmitted` (the cell), `overflow`;
+- `interval` (a size boundary's new interval);
+- per bucket, `state` for every active modifier (status, zone-wide,
+  paused, observations, contradictions, excluded count, sightings applied:
+  first sightings of the scope where it covered while confirmed and not
+  paused);
+- `dropped` (learner-queue drops in the bucket, so a replay knows its
+  input was incomplete).
+
+Each row carries the modifier's API id, type, scope, effect and zone, and
+the learner's event time.
+
+**Replay.** `tools/modreplay` (Go) feeds the logged first-encounter checks
+and sightings, in event-time order, to the learner's own code with given
+thresholds, sweeping once a minute of event time, and writes the same
+trace rows. With the default thresholds and a complete input (`checks =
+"all"`, no drops) it reproduces the logged trace, transition times within
+the sweep interval. A rule change is evaluated by editing the learner and
+replaying.
+
+**Verify report.** `tools/eventreplay.py verify` reads the log and the
+trace and reports per modifier: its timeline; the delay from the first
+logged deviation of its effect in its zone to confirmation, and from its
+last match to its end; and, from `published` values against the
+encounter, the spawns it gave a correct value, a wrong value (the
+encounter showed the base value or another effect) or withheld, by
+dimension; plus the spawns encountered with the effect while it was not
+applied (missed).
