@@ -964,11 +964,143 @@ func TestDeriveEventsZoneCacheCapped(t *testing.T) {
 	for i, c := range zoneCacheCells(7) {
 		ev := agreeingEventCheck(clock.t)
 		ev.CellID = int64(c.ChildBeginAtLevel(15))
-		if tok, off := w.locate(ev); tok != c.Parent(deriveEventsCellLevel).ToToken() || off != 60 {
+		if tok, _, off := w.locate(ev); tok != c.Parent(deriveEventsCellLevel).ToToken() || off != 60 {
 			t.Fatalf("cell %d: %s %d, want %s +60", i, tok, off, c.Parent(deriveEventsCellLevel).ToToken())
 		}
 		if len(w.zones) > 3 {
 			t.Fatalf("after %d cells: %d entries, want ≤ 3", i+1, len(w.zones))
 		}
+	}
+}
+
+// writeEvents runs evs through a writer in the given checks mode and returns
+// the rows of its day's file.
+func writeEvents(t *testing.T, checks string, evs ...deriveEventCheck) []map[string]any {
+	t.Helper()
+	dir := t.TempDir()
+	clock := &testClock{time.Date(2026, 7, 15, 10, 3, 0, 0, time.UTC)}
+	w := newTestDeriveEventsWriter(t, dir, clock)
+	w.checks = checks
+	for _, ev := range evs {
+		w.handle(ev)
+	}
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	return readEventLines(t, eventsFile(dir, clock.t))
+}
+
+func TestEventsCheckRowsAll(t *testing.T) {
+	clock := time.Date(2026, 7, 15, 10, 3, 0, 0, time.UTC)
+	ev := agreeingEventCheck(clock)
+	ev.First = true
+	rows := rowsOfKind(writeEvents(t, "all", ev), "check")
+	if len(rows) != 1 {
+		t.Fatalf("got %d check rows, want 1", len(rows))
+	}
+	if rows[0]["zone"] != "Europe/London" || rows[0]["first"] != true {
+		t.Errorf("zone %v first %v, want Europe/London true", rows[0]["zone"], rows[0]["first"])
+	}
+	if _, ok := rows[0]["published"]; ok {
+		t.Error("published present without a captured value")
+	}
+}
+
+func TestEventsCheckRowsDeviationsMode(t *testing.T) {
+	ev := agreeingEventCheck(time.Date(2026, 7, 15, 10, 3, 0, 0, time.UTC))
+	rows := writeEvents(t, "deviations", ev)
+	if len(rows) != 1 || rows[0]["kind"] != "summary" || rows[0]["checked"] != 1.0 {
+		t.Errorf("rows %v, want only the summary with checked 1", rows)
+	}
+}
+
+func publishedLikeBase(ev deriveEventCheck) publishedValues {
+	return publishedValues{Valid: true, IVs: true, Level: ev.Check.Derived.Level,
+		Move1: ev.Check.Moves.Move1, Move2: ev.Check.Moves.Move2, Size: ev.Check.Derived.Size}
+}
+
+func TestEventsPublishedDiffWritten(t *testing.T) {
+	now := time.Date(2026, 7, 15, 10, 3, 0, 0, time.UTC)
+	ev := agreeingEventCheck(now)
+	ev.Published = publishedLikeBase(ev)
+	ev.Published.Level += 5
+	rows := rowsOfKind(writeEvents(t, "deviations", ev), "check")
+	if len(rows) != 1 {
+		t.Fatalf("got %d check rows, want 1", len(rows))
+	}
+	pub, _ := rows[0]["published"].(map[string]any)
+	if pub["level"] != float64(ev.Check.Derived.Level+5) || pub["ivs"] != true {
+		t.Errorf("published %v, want level derived+5", pub)
+	}
+
+	same := agreeingEventCheck(now)
+	same.Published = publishedLikeBase(same)
+	if rows := writeEvents(t, "deviations", same); len(rows) != 1 {
+		t.Errorf("published equal to base wrote %d rows, want only the summary", len(rows))
+	}
+	// Each other dimension counts too.
+	for name, mut := range map[string]func(*publishedValues){
+		"move1": func(p *publishedValues) { p.Move1 = 0 },
+		"move2": func(p *publishedValues) { p.Move2++ },
+		"size":  func(p *publishedValues) { p.Size = 0 },
+	} {
+		e := agreeingEventCheck(now)
+		e.Published = publishedLikeBase(e)
+		mut(&e.Published)
+		if len(rowsOfKind(writeEvents(t, "deviations", e), "check")) != 1 {
+			t.Errorf("%s differing wrote no check row", name)
+		}
+	}
+	// Size with no opinion is not compared.
+	e := agreeingEventCheck(now)
+	e.Agree.Size = dimNoOpinion
+	e.Published = publishedLikeBase(e)
+	e.Published.Size = 0
+	if len(rowsOfKind(writeEvents(t, "deviations", e), "check")) != 0 {
+		t.Error("size without an opinion wrote a check row")
+	}
+}
+
+func TestEventsPublishedWithheldWritten(t *testing.T) {
+	ev := agreeingEventCheck(time.Date(2026, 7, 15, 10, 3, 0, 0, time.UTC))
+	ev.Published = publishedLikeBase(ev)
+	ev.Published.IVs = false
+	if len(rowsOfKind(writeEvents(t, "deviations", ev), "check")) != 1 {
+		t.Error("withheld IVs wrote no check row")
+	}
+}
+
+func TestEventsPublishedAbsentForNewRecord(t *testing.T) {
+	ev := agreeingEventCheck(time.Date(2026, 7, 15, 10, 3, 0, 0, time.UTC))
+	rows := rowsOfKind(writeEvents(t, "all", ev), "check")
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows", len(rows))
+	}
+	if _, ok := rows[0]["published"]; ok {
+		t.Error("published written for a check without captured values")
+	}
+}
+
+func TestEventsSightingRow(t *testing.T) {
+	now := time.Date(2026, 7, 15, 10, 3, 0, 0, time.UTC)
+	s := agreeingEventCheck(now)
+	s.Sighting, s.ToLearner = true, true
+	rows := writeEvents(t, "all", s)
+	got := rowsOfKind(rows, "sighting")
+	if len(got) != 1 || got[0]["zone"] != "Europe/London" || got[0]["pokemon_id"] != 959.0 ||
+		got[0]["strong"] != true || got[0]["bucket_s"] != 900.0 {
+		t.Errorf("sighting rows %v", got)
+	}
+	if rowsOfKind(rows, "summary")[0]["seen"] != 1.0 {
+		t.Error("sighting not counted in seen")
+	}
+	s.ToLearner = false
+	rows = writeEvents(t, "all", s)
+	if len(rowsOfKind(rows, "sighting")) != 0 || rowsOfKind(rows, "summary")[0]["seen"] != 1.0 {
+		t.Error("sighting not sent to the learner wrote a row or was not counted")
+	}
+	s.ToLearner = true
+	if rows := writeEvents(t, "deviations", s); len(rowsOfKind(rows, "sighting")) != 0 {
+		t.Error("deviations mode wrote a sighting row")
 	}
 }

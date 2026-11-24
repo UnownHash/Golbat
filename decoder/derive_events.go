@@ -112,6 +112,53 @@ type deriveEventCheck struct {
 	// Sighting marks a first sighting of a pokemon rather than an encounter
 	// check: it counts only in its summary's Seen, never as a check.
 	Sighting bool
+	// First is the decode site's first-encounter gate (the learner's
+	// input); computed whenever the log or the learner is on.
+	First bool
+	// Published is what the record held before this encounter (first
+	// encounters of a record that already existed only).
+	Published publishedValues
+	// ToLearner marks a sighting the learner was sent.
+	ToLearner bool
+}
+
+// publishedValues is what a record published before an encounter changed
+// it: IV presence, level, moves and size (0 = absent). Valid is false when
+// it was not captured (not a first encounter, or a new record).
+type publishedValues struct {
+	Valid, IVs                bool
+	Level, Move1, Move2, Size int32
+}
+
+// publishedBefore returns the record's IV presence, level, moves and size as
+// they stand.
+func (p *Pokemon) publishedBefore() publishedValues {
+	return publishedValues{
+		Valid: true,
+		IVs:   p.AtkIv.Valid && p.DefIv.Valid && p.StaIv.Valid,
+		Level: int32(p.Level.ValueOrZero()),
+		Move1: int32(p.Move1.ValueOrZero()),
+		Move2: int32(p.Move2.ValueOrZero()),
+		Size:  int32(p.Size.ValueOrZero()),
+	}
+}
+
+// publishedDiffers reports whether the published values differ from the
+// check's base derivation (the branch the scan's weather implies): withheld
+// IVs, a different or absent level, a reported move slot, or size when the
+// check's size had an opinion.
+func (c deriveEventCheck) publishedDiffers() bool {
+	pub, chk := c.Published, c.Check
+	if !pub.Valid {
+		return false
+	}
+	if chk.Derived.Level != 0 && (!pub.IVs || pub.Level != chk.Derived.Level) {
+		return true
+	}
+	if chk.Moves.Resolved && (pub.Move1 != chk.Moves.Move1 || pub.Move2 != chk.Moves.Move2) {
+		return true
+	}
+	return c.Agree.Size != dimNoOpinion && pub.Size != chk.Derived.Size
 }
 
 // newDeriveEventSighting builds the log entry for the first sighting of p

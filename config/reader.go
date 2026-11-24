@@ -61,6 +61,7 @@ func ReadConfig(configPath string) (configDefinition, error) {
 			Dir:           "logs",
 			BucketMinutes: 15,
 			RetainDays:    14,
+			Checks:        "deviations",
 		},
 		DerivationModifiers: derivationModifiers{
 			Start:         3,
@@ -151,6 +152,10 @@ func ReadConfig(configPath string) (configDefinition, error) {
 	unmarshalError := k.Unmarshal("", &Config)
 	if unmarshalError != nil {
 		return Config, fmt.Errorf("failed to Unmarshal config: %w", unmarshalError)
+	}
+
+	if c := Config.DerivationEvents.Checks; c != "deviations" && c != "all" {
+		return Config, fmt.Errorf("derivation_events.checks must be \"deviations\" or \"all\", got %q", c)
 	}
 
 	// translate webhook areas to array of geo.AreaName struct

@@ -151,11 +151,11 @@ func savePokemonRecordAsAtTime(ctx context.Context, db db.DbDetails, pokemon *Po
 		pokemon.FirstSeenTimestamp = uint32(now)
 	}
 	if pokemon.isNewRecord() && pokemon.PokemonId != 0 {
+		toLearner := derivationModifierLearnerOn && submitDerivationModifierSighting(pokemon, now)
 		if derivationEventsWriter != nil {
-			submitDerivationEvent(newDeriveEventSighting(pokemon, time.Unix(now, 0)))
-		}
-		if derivationModifierLearnerOn {
-			submitDerivationModifierSighting(pokemon, now)
+			ev := newDeriveEventSighting(pokemon, time.Unix(now, 0))
+			ev.ToLearner = toLearner
+			submitDerivationEvent(ev)
 		}
 	}
 

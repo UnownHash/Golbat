@@ -89,3 +89,24 @@ func TestDerivationModifiersConfigIgnoresRemovedKeys(t *testing.T) {
 		t.Errorf("DerivationModifiers = %+v, want enabled with start 4, confirm 10", m)
 	}
 }
+
+func TestConfigDerivationEventsChecks(t *testing.T) {
+	read := func(body string) (configDefinition, error) {
+		path := filepath.Join(t.TempDir(), "c.toml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return ReadConfig(path)
+	}
+	cfg, err := read("")
+	if err != nil || cfg.DerivationEvents.Checks != "deviations" {
+		t.Errorf("default: %q, %v; want deviations", cfg.DerivationEvents.Checks, err)
+	}
+	cfg, err = read("[derivation_events]\nchecks = \"all\"\n")
+	if err != nil || cfg.DerivationEvents.Checks != "all" {
+		t.Errorf("all: %q, %v", cfg.DerivationEvents.Checks, err)
+	}
+	if _, err := read("[derivation_events]\nchecks = \"bogus\"\n"); err == nil {
+		t.Error("checks = bogus accepted")
+	}
+}

@@ -256,27 +256,29 @@ func FlushDerivationModifiers() {
 // unseen ends run on one clock, and a client or map timestamp (a sighting's
 // save time) can run ahead — one future-stamped sighting once ended every
 // modifier.
-func submitDerivationModifierEvent(ev modifierEvent) {
+func submitDerivationModifierEvent(ev modifierEvent) bool {
 	if r := derivationModifierRuntime; r != nil {
 		ev.Unix = time.Now().Unix()
-		r.submit(ev)
+		return r.submit(ev)
 	}
+	return false
 }
 
 // submitDerivationModifierSighting sends a new record's first sighting to
 // the learner, only when its scope has an active zone-wide modifier (it feeds that modifier's last-seen time). With none it costs one
 // atomic load and sends nothing. The save path calls it only when
 // derivationModifierLearnerOn, so a learner that is off costs a branch.
-func submitDerivationModifierSighting(p *Pokemon, now int64) {
+// It reports whether the sighting was sent.
+func submitDerivationModifierSighting(p *Pokemon, now int64) bool {
 	if !derivationModifierLearnerOn {
-		return
+		return false
 	}
 	if !derivationModifierIndex.Load().wantsSighting(int32(p.PokemonId), int32(p.Form.ValueOrZero()),
 		p.IsStrong.ValueOrZero()) {
-		return
+		return false
 	}
 	// now (the sighting's map time) is replaced by the server clock at submit.
-	submitDerivationModifierEvent(newModifierEvent(newDeriveEventSighting(p, time.Unix(now, 0))))
+	return submitDerivationModifierEvent(newModifierEvent(newDeriveEventSighting(p, time.Unix(now, 0))))
 }
 
 // QueueLen reports the learner's backlog for metrics.
@@ -458,18 +460,21 @@ func formatModifierEffect(m *derivationModifier) string {
 }
 
 // submit queues ev without blocking; see submitDerivationModifierEvent.
-func (r *modifierRuntime) submit(ev modifierEvent) {
+// submit queues ev, reporting whether it was queued (false: closed or full).
+func (r *modifierRuntime) submit(ev modifierEvent) bool {
 	r.submitMu.RLock()
 	defer r.submitMu.RUnlock()
 	if r.closed {
-		return
+		return false
 	}
 	select {
 	case r.events <- ev:
+		return true
 	default:
 		deriveModifierDrops.Report(func(dropped int64) {
 			log.Warnf("[DERIVE_MODIFIER] dropped %d events (queue full)", dropped)
 		})
+		return false
 	}
 }
 

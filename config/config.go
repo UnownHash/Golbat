@@ -99,6 +99,10 @@ type derivationEvents struct {
 	Dir           string `koanf:"dir"`            // output directory, default "logs"
 	BucketMinutes int    `koanf:"bucket_minutes"` // summary bucket width, default 15
 	RetainDays    int    `koanf:"retain_days"`    // days of files kept, default 14
+	// Checks is "deviations" (default: deviation rows, and checks whose
+	// published values differ from the base derivation) or "all" (every
+	// check, plus a sighting row per first sighting sent to the learner).
+	Checks string `koanf:"checks"`
 }
 
 // derivationModifiers configures the derivation modifier learner

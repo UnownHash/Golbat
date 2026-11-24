@@ -2063,8 +2063,16 @@ func (pokemon *Pokemon) addEncounterPokemon(ctx context.Context, db db.DbDetails
 	// type (a reload without pokemon_internal_to_db keeps the seen type but
 	// not the history). A roll-marked record's GolbatInternal carries the
 	// mark but no scans, so it still counts. The events log gets every check.
-	firstEncounter := derivationModifierLearnerOn && len(pokemon.scanHistory) == 0 &&
-		!encounteredSeenType(pokemon.oldValues.SeenType.Code)
+	// The gate is computed for the events log too (its rows carry it); only
+	// the learner is fed when it is on.
+	firstEncounter := (derivationEventsWriter != nil || derivationModifierLearnerOn) &&
+		len(pokemon.scanHistory) == 0 && !encounteredSeenType(pokemon.oldValues.SeenType.Code)
+	// What the record published for this spawn, before this encounter
+	// changes it; a new record published nothing.
+	var published publishedValues
+	if firstEncounter && !pokemon.isNewRecord() {
+		published = pokemon.publishedBefore()
+	}
 	pokemon.SetShiny(null.BoolFrom(proto.PokemonDisplay.Shiny))
 	pokemon.SetCp(null.IntFrom(int64(proto.Cp)))
 	pokemon.SetMove1(null.IntFrom(int64(proto.Move1)))
@@ -2263,10 +2271,12 @@ func (pokemon *Pokemon) addEncounterPokemon(ctx context.Context, db db.DbDetails
 	// encounter, the modifier learner (as a compact modifierEvent, never
 	// the full record). The record is built only when one of them takes it;
 	// checkDerivation above (the [DERIVE] validation) runs regardless.
-	if wantsDeriveEventCheck(firstEncounter) {
+	toLearner := firstEncounter && derivationModifierLearnerOn
+	if wantsDeriveEventCheck(toLearner) {
 		if ev, ok := newDeriveEventCheck(pokemon, &observedScan, chk, username, time.Now()); ok {
+			ev.First, ev.Published = firstEncounter, published
 			submitDerivationEvent(ev)
-			if firstEncounter {
+			if toLearner {
 				submitDerivationModifierEvent(newModifierEvent(ev))
 			}
 		}

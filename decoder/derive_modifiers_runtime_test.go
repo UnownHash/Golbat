@@ -845,3 +845,38 @@ func TestDerivationModifiersRuntimeZoneCacheCapped(t *testing.T) {
 		t.Errorf("zone names %v, want \"\" and %s once", r.zoneNames, adjZoneA)
 	}
 }
+
+// The first-encounter gate is computed for the events log alone (the rows
+// carry it) while the learner, off, is fed nothing; the published values are
+// captured for a record that existed before and never for a repeat.
+func TestEncounterFirstAndPublished(t *testing.T) {
+	w := newTestDeriveEventsWriter(t, t.TempDir(), &testClock{time.Now()})
+	w.events = make(chan deriveEventCheck, 8)
+	prevWriter := derivationEventsWriter
+	derivationEventsWriter = w
+	t.Cleanup(func() { derivationEventsWriter = prevWriter })
+	if derivationModifierLearnerOn {
+		t.Fatal("learner unexpectedly on")
+	}
+
+	p := &Pokemon{PokemonData: PokemonData{Id: Uint64Str(777888999120)}}
+	p.SetPokemonId(1)
+	p.SetSeenType(SeenTypeCodeWild)
+	p.SetWeather(null.IntFrom(int64(pogo.GameplayWeatherProto_NONE)))
+	p.SetLevel(null.IntFrom(20))
+	p.newRecord = false
+	p.snapshotOldValues()
+	p.SetSeenType(SeenTypeCodeEncounter)
+	encounterBulbasaur(p)
+	encounterBulbasaur(p)
+	if len(w.events) != 2 {
+		t.Fatalf("%d events, want 2", len(w.events))
+	}
+	first, second := <-w.events, <-w.events
+	if !first.First || !first.Published.Valid || first.Published.Level != 20 {
+		t.Errorf("first: First %v Published %+v, want First and level 20", first.First, first.Published)
+	}
+	if second.First || second.Published.Valid {
+		t.Errorf("second: First %v Published %+v, want neither", second.First, second.Published)
+	}
+}

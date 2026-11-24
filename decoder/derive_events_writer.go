@@ -58,8 +58,12 @@ type deriveEventsWriter struct {
 	dir        string
 	bucket     time.Duration
 	retainDays int
-	now        func() time.Time
-	salt       []byte
+	// checks is "all" to write every check and sighting-to-learner row;
+	// anything else writes deviations and checks whose published values
+	// differ from the base derivation.
+	checks string
+	now    func() time.Time
+	salt   []byte
 
 	// events is drained by run; closing it makes run close the writer.
 	events chan deriveEventCheck
@@ -157,7 +161,31 @@ type deriveEventsSummary struct {
 	SizeRolls map[string]*[2]float64 `json:"size_rolls"`
 }
 
+// deriveEventsPublished is what the record held before the encounter.
+type deriveEventsPublished struct {
+	IVs   bool  `json:"ivs"`
+	Level int32 `json:"level"`
+	Move1 int32 `json:"move_1"`
+	Move2 int32 `json:"move_2"`
+	Size  int32 `json:"size"`
+}
+
+// deriveEventsSighting is a first sighting sent to the learner (checks =
+// "all"), with the deviation row's names for the shared fields.
+type deriveEventsSighting struct {
+	Kind        string `json:"kind"`
+	Ts          int64  `json:"ts"`
+	BucketS     int64  `json:"bucket_s"`
+	BucketStart int64  `json:"bucket_start"`
+	Zone        string `json:"zone"`
+	Cell        string `json:"cell"`
+	PokemonID   int32  `json:"pokemon_id"`
+	Form        int32  `json:"form"`
+	Strong      bool   `json:"strong"`
+}
+
 type deriveEventsDeviation struct {
+	// Kind is "deviation" when a dimension disagreed, else "check".
 	Kind string `json:"kind"`
 	// Ts is the row's place in time order: EventTs clamped into the bucket
 	// the check was counted in. A delayed check counted in a later bucket
@@ -177,29 +205,32 @@ type deriveEventsDeviation struct {
 	// it instead of inferring an epoch-aligned start from Ts, which differs
 	// whenever the bucket length does not divide the Unix epoch evenly
 	// (Go truncates from its zero time). Absent in older files.
-	BucketStart   int64         `json:"bucket_start"`
-	UTCOffset     int32         `json:"utc_offset"`
-	EncounterID   uint64        `json:"encounter_id,string"` // exceeds 2^53; see derivationLogPayload
-	PokemonID     int32         `json:"pokemon_id"`
-	Form          int32         `json:"form"`
-	Costume       int32         `json:"costume"`
-	Strong        bool          `json:"strong"`
-	Boosted       bool          `json:"boosted"`
-	Weather       int32         `json:"weather"`
-	Cell          string        `json:"cell"`
-	SpawnID       string        `json:"spawn_id"` // salted hash; a raw spawn id is a ~10 m S2 cell
-	FirstSeen     uint32        `json:"first_seen"`
-	Account       string        `json:"account"`
-	Observed      derivedBranch `json:"observed"`
-	Derived       derivedBranch `json:"derived"`
-	Opposite      derivedBranch `json:"opposite"`
-	SizeRoll      float64       `json:"size_roll"`
-	ObservedMove1 int32         `json:"observed_move_1"`
-	ObservedMove2 int32         `json:"observed_move_2"`
-	DerivedMove1  int32         `json:"derived_move_1"`
-	DerivedMove2  int32         `json:"derived_move_2"`
-	Move1InPool   bool          `json:"move_1_in_pool"`
-	Move2InPool   bool          `json:"move_2_in_pool"`
+	BucketStart   int64                  `json:"bucket_start"`
+	UTCOffset     int32                  `json:"utc_offset"`
+	EncounterID   uint64                 `json:"encounter_id,string"` // exceeds 2^53; see derivationLogPayload
+	PokemonID     int32                  `json:"pokemon_id"`
+	Form          int32                  `json:"form"`
+	Costume       int32                  `json:"costume"`
+	Strong        bool                   `json:"strong"`
+	Boosted       bool                   `json:"boosted"`
+	Weather       int32                  `json:"weather"`
+	Cell          string                 `json:"cell"`
+	Zone          string                 `json:"zone"`     // IANA zone of the cell; "" with no cell
+	SpawnID       string                 `json:"spawn_id"` // salted hash; a raw spawn id is a ~10 m S2 cell
+	FirstSeen     uint32                 `json:"first_seen"`
+	First         bool                   `json:"first"`
+	Published     *deriveEventsPublished `json:"published,omitempty"`
+	Account       string                 `json:"account"`
+	Observed      derivedBranch          `json:"observed"`
+	Derived       derivedBranch          `json:"derived"`
+	Opposite      derivedBranch          `json:"opposite"`
+	SizeRoll      float64                `json:"size_roll"`
+	ObservedMove1 int32                  `json:"observed_move_1"`
+	ObservedMove2 int32                  `json:"observed_move_2"`
+	DerivedMove1  int32                  `json:"derived_move_1"`
+	DerivedMove2  int32                  `json:"derived_move_2"`
+	Move1InPool   bool                   `json:"move_1_in_pool"`
+	Move2InPool   bool                   `json:"move_2_in_pool"`
 	Agree         struct {
 		IVs     string `json:"ivs"`
 		Level   string `json:"level"`
@@ -348,7 +379,7 @@ func (w *deriveEventsWriter) handle(ev deriveEventCheck) {
 		w.bucketStart = b
 	}
 
-	cell, offset := w.locate(ev)
+	cell, zone, offset := w.locate(ev)
 	key := deriveEventsSummaryKey{ev.PokemonID, ev.Form, ev.Strong, ev.Boosted, offset}
 	s := w.summaries[key]
 	if s == nil {
@@ -359,6 +390,11 @@ func (w *deriveEventsWriter) handle(ev deriveEventCheck) {
 	}
 	if ev.Sighting {
 		s.Seen++
+		if w.checks == "all" && ev.ToLearner {
+			w.writeLine(&deriveEventsSighting{Kind: "sighting", Ts: w.rowTs(at), BucketS: int64(w.bucket / time.Second),
+				BucketStart: w.bucketStart.Unix(), Zone: zone, Cell: cell,
+				PokemonID: ev.PokemonID, Form: ev.Form, Strong: ev.Strong})
+		}
 		return
 	}
 	s.Checked++
@@ -377,24 +413,29 @@ func (w *deriveEventsWriter) handle(ev deriveEventCheck) {
 		}
 	}
 
-	if ev.Agree.Deviates() {
-		// at is ev.Time capped at the clock; a delayed check (b before the
-		// open bucket) is counted in the open bucket, so its row starts there.
-		if at.Before(w.bucketStart) {
-			at = w.bucketStart
-		}
-		w.writeLine(w.deviationRow(ev, at.Unix(), cell, offset))
+	if ev.Agree.Deviates() || w.checks == "all" || ev.publishedDiffers() {
+		w.writeLine(w.deviationRow(ev, w.rowTs(at), cell, zone, offset))
 	}
+}
+
+// rowTs is at (an event time capped at the clock) as a row's ordering time:
+// a delayed check (before the open bucket) is counted in the open bucket, so
+// its row starts there.
+func (w *deriveEventsWriter) rowTs(at time.Time) int64 {
+	if at.Before(w.bucketStart) {
+		at = w.bucketStart
+	}
+	return at.Unix()
 }
 
 // deviationRow builds ev's deviation row; ts is its ordering time, inside the
 // bucket ev was counted in (see deriveEventsDeviation.Ts).
-func (w *deriveEventsWriter) deviationRow(ev deriveEventCheck, ts int64, cell string, offset int32) *deriveEventsDeviation {
+func (w *deriveEventsWriter) deviationRow(ev deriveEventCheck, ts int64, cell, zone string, offset int32) *deriveEventsDeviation {
 	c := ev.Check
 	d := &deriveEventsDeviation{
-		Kind: "deviation", Ts: ts, EventTs: ev.Time.Unix(), BucketS: int64(w.bucket / time.Second), BucketStart: w.bucketStart.Unix(), UTCOffset: offset, EncounterID: ev.EncounterID,
+		Ts: ts, EventTs: ev.Time.Unix(), BucketS: int64(w.bucket / time.Second), BucketStart: w.bucketStart.Unix(), UTCOffset: offset, EncounterID: ev.EncounterID,
 		PokemonID: ev.PokemonID, Form: ev.Form, Costume: ev.Costume,
-		Strong: ev.Strong, Boosted: ev.Boosted, Weather: ev.Weather, Cell: cell,
+		Strong: ev.Strong, Boosted: ev.Boosted, Weather: ev.Weather, Cell: cell, Zone: zone, First: ev.First,
 		SpawnID: w.spawnHash(ev.SpawnID), FirstSeen: ev.FirstSeen, Account: w.accountHash(ev.Account),
 		Observed: newDerivedBranch(c.Observed), Derived: newDerivedBranch(c.Derived),
 		Opposite: newDerivedBranch(c.Opposite), SizeRoll: c.SizeRoll,
@@ -402,6 +443,14 @@ func (w *deriveEventsWriter) deviationRow(ev deriveEventCheck, ts int64, cell st
 		DerivedMove1: c.Moves.Move1, DerivedMove2: c.Moves.Move2,
 		Move1InPool: deriveEventsInPool(c.Moves, c.Moves.QuickPool, c.Move1),
 		Move2InPool: deriveEventsInPool(c.Moves, c.Moves.ChargedPool, c.Move2),
+	}
+	if ev.Agree.Deviates() {
+		d.Kind = "deviation"
+	} else {
+		d.Kind = "check"
+	}
+	if pub := ev.Published; pub.Valid {
+		d.Published = &deriveEventsPublished{IVs: pub.IVs, Level: pub.Level, Move1: pub.Move1, Move2: pub.Move2, Size: pub.Size}
 	}
 	d.Agree.IVs, d.Agree.Level, d.Agree.Size = ev.Agree.IVs.label(), ev.Agree.Level.label(), ev.Agree.Size.label()
 	d.Agree.Quick, d.Agree.Charged = ev.Agree.Quick.label(), ev.Agree.Charged.label()
@@ -414,13 +463,14 @@ func deriveEventsInPool(moves derivedMoveResult, pool []int, move int32) bool {
 	return !moves.Resolved || move == 0 || moveInPool(pool, move)
 }
 
-// locate returns ev's deriveEventsCellLevel cell token and UTC offset in minutes. The cell
-// is the parent of the server's level-15 map cell; lat/lon is used only when
-// there is no valid cell id. With neither, the answer is ("", 0).
-func (w *deriveEventsWriter) locate(ev deriveEventCheck) (string, int32) {
+// locate returns ev's deriveEventsCellLevel cell token, its IANA zone name and
+// UTC offset in minutes. The cell is the parent of the server's level-15 map
+// cell; lat/lon is used only when there is no valid cell id. With neither,
+// the answer is ("", "", 0).
+func (w *deriveEventsWriter) locate(ev deriveEventCheck) (string, string, int32) {
 	cell := modifierCell(ev.CellID, ev.Lat, ev.Lon)
 	if cell == 0 {
-		return "", 0
+		return "", "", 0
 	}
 	loc, ok := w.zones[cell]
 	if !ok {
@@ -432,7 +482,7 @@ func (w *deriveEventsWriter) locate(ev deriveEventCheck) (string, int32) {
 		w.zones[cell] = loc
 	}
 	_, offset := ev.Time.In(loc).Zone()
-	return cell.ToToken(), int32(offset / 60)
+	return cell.ToToken(), loc.String(), int32(offset / 60)
 }
 
 // location returns the shared *time.Location for a zone name, UTC for ""
@@ -726,6 +776,7 @@ func InitDerivationEvents() error {
 		return err
 	}
 	w.start()
+	w.checks = cfg.Checks
 	derivationEventsWriter = w
 	log.Infof("[DERIVE_EVENTS] writing to %s", cfg.Dir)
 	return nil

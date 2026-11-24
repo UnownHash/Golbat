@@ -75,6 +75,11 @@ enabled = false
 dir = "logs"
 bucket_minutes = 15
 retain_days = 14
+# checks: "deviations" (default) writes deviation rows, plus check rows whose published values
+# differ from the base derivation; "all" writes every check (about 1 KB of JSON per check before
+# the daily gzip) and a sighting row per first sighting sent to the modifier learner, which is
+# what replaying the learner needs.
+checks = "deviations"
 
 # derivation_modifiers: opt-in, needs derive_iv. Learns event modifiers (a level offset, a
 # forced move, moved size cuts, or an unexplained mismatch) from live encounter checks, per

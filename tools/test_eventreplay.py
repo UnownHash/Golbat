@@ -787,6 +787,18 @@ class ReaderTest(unittest.TestCase):
             f.write(data)
         return p
 
+    def test_new_kinds_ignored(self):
+        golden = [json.loads(l) for l in open(GOLDEN)]
+        extra = [{"kind": "check", "ts": 1784109770, "bucket_s": 900},
+                 {"kind": "sighting", "ts": 1784109771, "bucket_s": 900},
+                 {"kind": "modifier", "ts": 1784109772, "event": "start"}]
+        plain = self.write("plain.jsonl", golden)
+        mixed = self.write("mixed.jsonl", extra + golden + extra)
+        self.assertEqual(list(read_records([mixed])), list(read_records([plain])))
+        det = Detector(Params())
+        for rec in extra:
+            self.assertEqual(det.feed(rec), [])
+
     def test_corrupt_gzip_body(self):
         p = self.path("bad.gz")
         with open(p, "wb") as f:
