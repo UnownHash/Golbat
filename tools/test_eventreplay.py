@@ -1022,6 +1022,138 @@ class GoldenTest(unittest.TestCase):
              ("move_pin",
               '{"move": 999, "slot": "charged", "type": "move_pin"}')])
 
+ZONE = "Europe/London"
+
+
+def chk(ts, pub=None, first=True, zone=ZONE, cell="89c25c", **kw):
+    """A check/deviation row as the writer logs a first (or repeat)
+    encounter: kind follows whether any dimension disagrees."""
+    r = dev(ts, **kw)
+    r.update(first=first, zone=zone, cell=cell, event_ts=ts)
+    if pub is not None:
+        r["published"] = pub
+    if not any(v == "disagree" for v in r["agree"].values()):
+        r["kind"] = "check"
+    return r
+
+
+def pub(level=0, ivs=True, move_1=0, move_2=0, size=0):
+    return {"ivs": ivs, "level": level, "move_1": move_1, "move_2": move_2,
+            "size": size}
+
+
+def lvl5(ts, pub=None, **kw):
+    """A first encounter showing level +5 (base 20, observed 25)."""
+    kw.setdefault("level", "disagree")
+    return chk(ts, pub, obs_level=25, der_level=20, **kw)
+
+
+def mrow(ts, event, mid="m1", **kw):
+    r = {"kind": "modifier", "ts": ts, "event_ts": ts, "event": event,
+         "id": mid, "type": "level_offset",
+         "scope": {"pokemon_id": 959, "form": 3272, "strong": True},
+         "effect": {"type": "level_offset", "delta": 5}, "zone": ZONE,
+         "zone_wide": False, "paused": False}
+    r.update(kw)
+    return r
+
+
+def confirmed_trace(t=T0):
+    return [mrow(t, "candidate"), mrow(t + 10, "zone_wide_on"),
+            mrow(t + 100, "confirmed")]
+
+
+class VerifyTest(unittest.TestCase):
+    def rep(self, recs):
+        return eventreplay.verify(iter(recs))
+
+    def test_verify_correct_and_wrong(self):
+        recs = confirmed_trace() + [
+            lvl5(T0 + 200, pub(level=25)),
+            chk(T0 + 300, pub(level=25), obs_level=20, der_level=20),
+            lvl5(T0 + 400, pub(level=25), first=False),  # repeat: ignored
+        ]
+        rep = self.rep(recs)
+        m = rep.modifiers["m1"]
+        self.assertEqual(m.dimensions["level"],
+                         {"correct": 1, "wrong": 1, "withheld": 0,
+                          "missed": 0})
+        self.assertEqual(rep.incomplete, [])
+
+    def test_verify_withheld_while_paused(self):
+        recs = confirmed_trace() + [
+            mrow(T0 + 150, "paused", paused=True),
+            lvl5(T0 + 200, pub(level=0)),
+            lvl5(T0 + 250, pub(level=20)),  # base given while paused
+        ]
+        d = self.rep(recs).modifiers["m1"].dimensions["level"]
+        self.assertEqual((d["withheld"], d["missed"], d["correct"]), (1, 1, 0))
+
+    def test_verify_missed_before_confirm(self):
+        recs = [mrow(T0, "candidate"), lvl5(T0 + 50, pub(level=20)),
+                mrow(T0 + 100, "zone_wide_on"), mrow(T0 + 100, "confirmed"),
+                lvl5(T0 + 150, pub(level=25), cell="zzz")]
+        recs.insert(3, mrow(T0 + 90, "excluded", cell="zzz"))
+        d = self.rep(recs).modifiers["m1"].dimensions["level"]
+        self.assertEqual((d["missed"], d["correct"]), (2, 0))
+
+    def test_verify_delays(self):
+        recs = [lvl5(T0, pub(level=20)), lvl5(T0 + 60, pub(level=20)),
+                mrow(T0 + 120, "candidate"), mrow(T0 + 130, "zone_wide_on"),
+                mrow(T0 + 300, "confirmed"),
+                lvl5(T0 + 2700, pub(level=25)),
+                chk(T0 + 2900, pub(), obs_level=20, der_level=20),
+                mrow(T0 + 3000, "ended", reason="agreement"),
+                mrow(T0 + 3001, "state", sightings_applied=7)]
+        m = self.rep(recs).modifiers["m1"]
+        self.assertEqual(m.confirm_delay_s, 300)
+        self.assertEqual(m.end_delay_s, 300)
+        self.assertEqual(m.sightings_applied, 7)
+        self.assertEqual([e["event"] for e in m.timeline],
+                         ["candidate", "zone_wide_on", "confirmed", "ended"])
+        self.assertEqual(m.timeline[0]["time"], T0 + 120)
+
+    def test_verify_without_trace(self):
+        rep = self.rep([lvl5(T0, pub(level=20))])
+        self.assertEqual(rep.modifiers, {})
+        self.assertTrue(any("no learner trace" in r for r in rep.incomplete))
+
+    def test_verify_incomplete_reasons(self):
+        recs = confirmed_trace() + [mrow(T0 + 500, "dropped", dropped=4),
+                                    lvl5(T0 + 200, pub(level=25))]
+        rep = self.rep(recs)
+        self.assertTrue(any("dropped" in r for r in rep.incomplete))
+        self.assertTrue(any("no check rows" in r for r in rep.incomplete))
+
+    def test_verify_move_pin_and_zone(self):
+        eff = {"type": "move_pin", "slot": "quick", "move": 300}
+        recs = confirmed_trace()
+        recs = [dict(r, type="move_pin", effect=eff) for r in recs]
+        recs += [chk(T0 + 200, pub(move_1=300), obs_move_1=300,
+                     der_move_1=200, quick="disagree"),
+                 chk(T0 + 210, pub(move_1=300), zone="Asia/Tokyo",
+                     obs_move_1=300, der_move_1=200, quick="disagree")]
+        m = self.rep(recs).modifiers["m1"]
+        self.assertEqual(m.dimensions["quick"]["correct"], 1)
+        self.assertEqual(m.dimensions["quick"]["missed"], 0)
+
+    def test_verify_cli_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "e.jsonl")
+            with open(f, "w") as fh:
+                for r in confirmed_trace() + [lvl5(T0 + 200, pub(level=25))]:
+                    fh.write(json.dumps(r) + "\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(eventreplay.main(["verify", f, "--json"]), 0)
+            j = json.loads(out.getvalue())
+            self.assertEqual(
+                j["modifiers"]["m1"]["dimensions"]["level"]["correct"], 1)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                eventreplay.main(["verify", f])
+            self.assertIn("m1", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

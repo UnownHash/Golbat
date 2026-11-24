@@ -5,7 +5,14 @@
     python3 tools/eventreplay.py logs/derive-events-*.jsonl* --emit-modifiers mods.json
     python3 tools/eventreplay.py logs/derive-events-*.jsonl* --at 2026-11-15T12:00:00Z --emit-modifiers mods.json
     python3 tools/eventreplay.py logs/derive-events-*.jsonl* --simulate-sampling pct=5,min_per_hour=1
+    python3 tools/eventreplay.py verify logs/derive-events-*.jsonl* [--json]
     python3 tools/eventreplay.py logs/derive-events-*.jsonl* --start 3 --confirm 10 --end 20 --window 1800
+
+`verify` reads the learner's trace (`modifier` rows) and the `check` and
+`deviation` rows and reports per modifier its timeline, confirm and end
+delays, and by dimension the first encounters whose published value was
+correct, wrong or withheld, and those showing the effect while it was not
+applied (missed). Attribution and classification are in verify()'s docstring.
 
 Inputs are the files golbat writes with derivation events logging on
 (dir/derive-events-YYYY-MM-DD.jsonl[.gz], dir from [derivation_events]): JSON
@@ -250,9 +257,11 @@ def _bucket_ordered(records: Iterator[dict]) -> Iterator[dict]:
     yield from held
 
 
-def _file_records(path: str) -> Iterator[dict]:
+def _file_records(path: str, kinds: tuple | None = None) -> Iterator[dict]:
     """The usable records of one file in file order. A truncated gzip
-    stream or an undecodable line warns once for the file."""
+    stream or an undecodable line warns once for the file. With kinds, a
+    row of those kinds with a `ts` is yielded as is (the verify reader);
+    otherwise only deviation and summary rows."""
     warned = False
 
     def warn(what):
@@ -278,7 +287,10 @@ def _file_records(path: str) -> Iterator[dict]:
                 if not isinstance(rec, dict):
                     continue
                 kind = rec.get("kind")
-                if kind == "deviation" and "ts" in rec:
+                if kinds is not None:
+                    if kind in kinds and "ts" in rec:
+                        yield rec
+                elif kind == "deviation" and "ts" in rec:
                     yield rec
                 elif kind == "summary" and "bucket" in rec:
                     if "bucket_seconds" not in rec and rec.get("bucket_s"):
@@ -294,6 +306,15 @@ def read_records(paths: list[str]) -> Iterator[dict]:
     ordered within its buckets)."""
     return heapq.merge(*(_bucket_ordered(_file_records(p)) for p in paths),
                        key=order_key)
+
+
+def read_verify_records(paths: list[str]) -> Iterator[dict]:
+    """Check, deviation and modifier rows from every file, in time order
+    (summaries and sighting rows are not read)."""
+    kinds = ("check", "deviation", "modifier")
+    return heapq.merge(
+        *(_bucket_ordered(_file_records(p, kinds)) for p in paths),
+        key=order_key)
 
 
 # --- detector ---------------------------------------------------------------
@@ -1038,7 +1059,303 @@ def _replay(records, params, at, on_transition=None):
     return det, trs, last
 
 
+# --- verify: what the learner applied ----------------------------------------
+
+DIMENSIONS = ("level", "quick", "charged", "size", "ivs")
+OUTCOMES = ("correct", "wrong", "withheld", "missed")
+
+
+@dataclass
+class ModifierVerify:
+    id: str
+    type: str = ""
+    scope: dict = field(default_factory=dict)
+    effect: dict = field(default_factory=dict)
+    zone: str = ""
+    timeline: list = field(default_factory=list)
+    confirm_delay_s: int | None = None
+    end_delay_s: int | None = None
+    dimensions: dict = field(default_factory=dict)
+    sightings_applied: int | None = None
+
+
+@dataclass
+class VerifyReport:
+    modifiers: dict = field(default_factory=dict)
+    incomplete: list = field(default_factory=list)
+
+
+def _ev_ts(rec: dict) -> int:
+    return rec.get("event_ts", rec["ts"])
+
+
+def _in_scope(scope: dict, rec: dict) -> bool:
+    if scope.get("all_strong"):
+        return bool(rec.get("strong")) == bool(scope.get("strong"))
+    return (rec.get("pokemon_id") == scope.get("pokemon_id")
+            and rec.get("form") == scope.get("form")
+            and bool(rec.get("strong")) == bool(scope.get("strong")))
+
+
+def _effect_dim(effect: dict) -> str:
+    t = effect.get("type")
+    if t == "level_offset":
+        return "level"
+    if t == "move_pin":
+        return effect.get("slot", "quick")
+    if t == "size_cutoffs":
+        return "size"
+    return "ivs"
+
+
+def _shows_effect(effect: dict, rec: dict) -> bool:
+    """Whether the encounter shows the modifier's effect (see the design's
+    verify paragraph; size is simply 'size disagrees with IVs agreeing')."""
+    ag, t = rec.get("agree") or {}, effect.get("type")
+    obs, der = rec.get("observed") or {}, rec.get("derived") or {}
+    if t == "level_offset":
+        return (ag.get("ivs") == "agree" and
+                obs.get("level", 0) - der.get("level", 0)
+                == effect.get("delta"))
+    if t == "move_pin":
+        n = "1" if effect.get("slot") == "quick" else "2"
+        return (rec.get(f"observed_move_{n}") == effect.get("move")
+                and rec.get(f"derived_move_{n}") != effect.get("move"))
+    if t == "size_cutoffs":
+        return ag.get("size") == "disagree" and ag.get("ivs") == "agree"
+    return ag.get("ivs") == "disagree"  # unexplained
+
+
+def _values(dim: str, rec: dict):
+    """(published, observed, base) of the modifier's dimension, 0 = absent
+    for published."""
+    p = rec.get("published") or {}
+    obs, der = rec.get("observed") or {}, rec.get("derived") or {}
+    if dim == "level":
+        return p.get("level", 0), obs.get("level"), der.get("level")
+    if dim == "size":
+        return p.get("size", 0), obs.get("size"), der.get("size")
+    if dim in ("quick", "charged"):
+        n = "1" if dim == "quick" else "2"
+        return (p.get(f"move_{n}", 0), rec.get(f"observed_move_{n}"),
+                rec.get(f"derived_move_{n}"))
+    return (1 if p.get("ivs") else 0), 1, 1  # ivs: published = had IVs
+
+
+class _ModState:
+    def __init__(self):
+        self.status = "none"      # none | candidate | confirmed | ended
+        self.zone_wide = False
+        self.paused = False
+        self.excluded: set = set()
+
+
+def _apply_transition(st: _ModState, row: dict) -> None:
+    ev = row.get("event")
+    if ev == "candidate":
+        st.status = "candidate"
+    elif ev == "confirmed":
+        st.status = "confirmed"
+    elif ev == "ended":
+        st.status = "ended"
+    elif ev == "zone_wide_on":
+        st.zone_wide = True
+    elif ev == "zone_wide_off":
+        st.zone_wide = False
+    elif ev == "paused":
+        st.paused = True
+    elif ev == "unpaused":
+        st.paused = False
+    elif ev == "excluded":
+        st.excluded.add(row.get("cell"))
+    elif ev == "readmitted":
+        st.excluded.discard(row.get("cell"))
+
+
+def verify(records: Iterator[dict]) -> VerifyReport:
+    """Checks the learner against the log: per modifier its timeline, its
+    confirm and end delays, and how its published values compared with the
+    encounters (first encounters only), by dimension.
+
+    A first-encounter row is attributed to a modifier when its species
+    scope and zone match and its time falls after the modifier's candidate
+    window start and before it ended. State is read as of the row's
+    event_ts (transitions strictly earlier). Applied = confirmed,
+    zone-wide, not paused, cell not excluded: published = observed and
+    != base is correct, published != observed wrong, published absent
+    withheld. A row showing the effect while not applied is missed, except
+    that a paused modifier whose row published nothing counts as withheld
+    (the pause is what withholds)."""
+    rep = VerifyReport()
+    trans, rows = [], []  # (event_ts, seq, rec)
+    dropped = 0
+    seen_modifier = seen_check = False
+    window_s = Params().window
+    for seq, rec in enumerate(records):
+        t = _ev_ts(rec)
+        if rec["kind"] == "modifier":
+            seen_modifier = True
+            ev = rec.get("event")
+            if ev == "start":
+                w = (rec.get("params") or {}).get("window_s")
+                if w:
+                    window_s = w
+            elif ev == "dropped":
+                dropped += rec.get("dropped", 0) or 0
+            elif ev and rec.get("id"):
+                trans.append((t, seq, rec))
+        else:
+            if rec["kind"] == "check":
+                seen_check = True
+            rows.append((t, seq, rec))
+
+    if not seen_modifier:
+        rep.incomplete.append("no learner trace (modifier rows) in the log")
+    if dropped:
+        rep.incomplete.append(f"trace has dropped rows ({dropped} rows lost)")
+    if not seen_check:
+        rep.incomplete.append(
+            "no check rows: the log was written without checks=all, so "
+            "agreeing first encounters are missing")
+    if not trans:
+        return rep
+
+    # Identity, timeline and the window each modifier is attributed in.
+    first_cand: dict = {}
+    for t, _, r in trans:
+        mid = r["id"]
+        m = rep.modifiers.get(mid)
+        if m is None:
+            m = rep.modifiers[mid] = ModifierVerify(
+                id=mid, dimensions={})
+        for key in ("type", "scope", "effect", "zone"):
+            if r.get(key) and not getattr(m, key):
+                setattr(m, key, r[key])
+        if r["event"] == "state":
+            m.sightings_applied = r.get("sightings_applied")
+            continue
+        entry = {"time": t, "event": r["event"]}
+        for k in ("reason", "cell"):
+            if r.get(k):
+                entry[k] = r[k]
+        m.timeline.append(entry)
+        if r["event"] == "candidate":
+            first_cand.setdefault(mid, t)
+    for m in rep.modifiers.values():
+        m.dimensions = {_effect_dim(m.effect): dict.fromkeys(OUTCOMES, 0)}
+
+    def matches(m, rec):
+        return _in_scope(m.scope, rec) and rec.get("zone", "") == m.zone
+
+    def event_time(m, ev):
+        for e in m.timeline:
+            if e["event"] == ev:
+                return e["time"]
+        return None
+
+    for m in rep.modifiers.values():
+        low = first_cand.get(m.id)
+        low = None if low is None else low - window_s
+        conf, end = event_time(m, "confirmed"), event_time(m, "ended")
+        if conf is not None and low is not None:
+            for t, _, rec in rows:
+                if (rec["kind"] == "deviation" and low <= t <= conf
+                        and matches(m, rec) and _shows_effect(m.effect, rec)):
+                    m.confirm_delay_s = conf - t
+                    break
+        if end is not None:
+            last = None
+            for t, _, rec in rows:
+                if (rec["kind"] == "deviation" and t <= end
+                        and matches(m, rec) and _shows_effect(m.effect, rec)):
+                    last = t if last is None else max(last, t)
+            if last is not None:
+                m.end_delay_s = end - last
+        m._low = low
+
+    # Classify first encounters against each modifier's state as of the row.
+    states = {mid: _ModState() for mid in rep.modifiers}
+    trans.sort(key=lambda x: (x[0], x[1]))
+    rows.sort(key=lambda x: (x[0], x[1]))
+    i = 0
+    for t, _, rec in rows:
+        while i < len(trans) and trans[i][0] < t:
+            _apply_transition(states[trans[i][2]["id"]], trans[i][2])
+            i += 1
+        if not rec.get("first"):
+            continue
+        for mid, m in rep.modifiers.items():
+            st = states[mid]
+            if (m._low is None or t < m._low or st.status == "ended"
+                    or not matches(m, rec)):
+                continue
+            dim = _effect_dim(m.effect)
+            c = m.dimensions[dim]
+            pubv, obs, base = _values(dim, rec)
+            shows = _shows_effect(m.effect, rec)
+            covered = (st.status == "confirmed" and st.zone_wide
+                       and rec.get("cell") not in st.excluded)
+            if covered and not st.paused:
+                if "published" not in rec:
+                    continue
+                if pubv == 0 and dim != "ivs":
+                    if base:
+                        c["withheld"] += 1
+                elif dim == "ivs":
+                    c["wrong" if pubv else "withheld"] += 1
+                elif pubv != obs:
+                    c["wrong"] += 1
+                elif pubv != base:
+                    c["correct"] += 1
+            elif shows:
+                if covered and st.paused and rec.get("published") \
+                        and pubv == 0:
+                    c["withheld"] += 1
+                else:
+                    c["missed"] += 1
+    for m in rep.modifiers.values():
+        del m._low
+    return rep
+
+
+def verify_json(rep: VerifyReport) -> dict:
+    mods = {}
+    for mid, m in rep.modifiers.items():
+        mods[mid] = {
+            "type": m.type, "scope": m.scope, "effect": m.effect,
+            "zone": m.zone, "timeline": m.timeline,
+            "confirm_delay_s": m.confirm_delay_s,
+            "end_delay_s": m.end_delay_s, "dimensions": m.dimensions,
+            "sightings_applied": m.sightings_applied}
+    return {"modifiers": mods, "incomplete": rep.incomplete}
+
+
+def print_verify(rep: VerifyReport, out) -> None:
+    for mid, m in rep.modifiers.items():
+        print(f"{mid}  {m.type} {_scope_text(m.scope) if m.scope else ''} "
+              f"{_effect_text(m.effect) if m.effect else ''} "
+              f"zone={m.zone or '-'}", file=out)
+        for e in m.timeline:
+            extra = "".join(f" {k}={e[k]}" for k in ("reason", "cell")
+                            if k in e)
+            print(f"  {_iso(e['time'])} {e['event']}{extra}", file=out)
+        print(f"  confirm delay: {_delay_text(m.confirm_delay_s)}  "
+              f"end delay: {_delay_text(m.end_delay_s)}  "
+              f"sightings applied: "
+              f"{'-' if m.sightings_applied is None else m.sightings_applied}",
+              file=out)
+        for dim, c in m.dimensions.items():
+            print(f"  {dim}: " + " ".join(f"{k}={c[k]}" for k in OUTCOMES),
+                  file=out)
+    if not rep.modifiers:
+        print("no modifiers in the trace", file=out)
+    for r in rep.incomplete:
+        print(f"incomplete: {r}", file=out)
+
+
 def main(argv: list[str]) -> int:
+    if argv and argv[0] == "verify":
+        return _verify_main(argv[1:])
     d = Params()
     ap = argparse.ArgumentParser(
         prog="eventreplay.py", description=__doc__,
@@ -1091,6 +1408,23 @@ def main(argv: list[str]) -> int:
         with open(args.emit_modifiers, "w") as f:
             json.dump(modifiers_json(det.active(), when), f, indent=2)
             f.write("\n")
+    return 0
+
+
+def _verify_main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="eventreplay.py verify",
+        description="Report what the learner applied, from the log's "
+                    "modifier trace and check rows.")
+    ap.add_argument("files", nargs="+", metavar="FILE")
+    ap.add_argument("--json", action="store_true", help="JSON output")
+    args = ap.parse_args(argv)
+    rep = verify(read_verify_records(args.files))
+    if args.json:
+        json.dump(verify_json(rep), sys.stdout, indent=2)
+        print()
+    else:
+        print_verify(rep, sys.stdout)
     return 0
 
 
