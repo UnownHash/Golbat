@@ -75,6 +75,12 @@ type deriveEventsWriter struct {
 	traces     chan *deriveEventsModifierRow
 	traceDrops atomic.Int64
 	traceDrop  util.DropReporter
+	// eventsDrops counts events the full events queue dropped. With
+	// traceDrops and linesLost it is reported in the bucket's writer-side
+	// dropped row; reported* are the counts already written.
+	eventsDrops                                       atomic.Int64
+	linesLost                                         int // lines dropped, cumulative (droppedLines resets per outage)
+	reportedEvents, reportedTraces, reportedLinesLost int64
 	// submitMu orders submit against shutdown: submit sends under the read
 	// lock and shutdown closes events under the write lock after setting
 	// closed, so a send can never reach a closed channel.
@@ -181,8 +187,11 @@ type deriveEventsPublished struct {
 // deriveEventsSighting is a first sighting sent to the learner (checks =
 // "all"), with the deviation row's names for the shared fields.
 type deriveEventsSighting struct {
-	Kind        string `json:"kind"`
-	Ts          int64  `json:"ts"`
+	Kind string `json:"kind"`
+	Ts   int64  `json:"ts"`
+	// EventTs is the server time the learner was given (Ts is the map time,
+	// clamped into the bucket); absent in older files.
+	EventTs     int64  `json:"event_ts"`
 	BucketS     int64  `json:"bucket_s"`
 	BucketStart int64  `json:"bucket_start"`
 	Zone        string `json:"zone"`
@@ -415,7 +424,11 @@ func (w *deriveEventsWriter) handle(ev deriveEventCheck) {
 	if ev.Sighting {
 		s.Seen++
 		if w.checks == "all" && ev.ToLearner {
-			w.writeLine(&deriveEventsSighting{Kind: "sighting", Ts: w.rowTs(at), BucketS: int64(w.bucket / time.Second),
+			evTs := ev.LearnerUnix
+			if evTs == 0 {
+				evTs = ev.Time.Unix()
+			}
+			w.writeLine(&deriveEventsSighting{Kind: "sighting", Ts: w.rowTs(at), EventTs: evTs, BucketS: int64(w.bucket / time.Second),
 				BucketStart: w.bucketStart.Unix(), Zone: zone, Cell: cell,
 				PokemonID: ev.PokemonID, Form: ev.Form, Strong: ev.Strong})
 		}
@@ -570,6 +583,7 @@ func (w *deriveEventsWriter) tick() {
 // output) and flushes the file buffer. early marks a shutdown flush of a
 // bucket still open: its summaries carry flushed_at.
 func (w *deriveEventsWriter) flushBucket(early bool) {
+	w.writeDropRow()
 	keys := make([]deriveEventsSummaryKey, 0, len(w.summaries))
 	for k := range w.summaries {
 		keys = append(keys, k)
@@ -597,6 +611,27 @@ func (w *deriveEventsWriter) flushBucket(early bool) {
 	w.flushFile()
 }
 
+// writeDropRow writes the writer-side drops since the last row (events the
+// full queue dropped, lines lost to a file outage, trace rows dropped) as a
+// "dropped" row in the open bucket (opening one if none is), so a log that
+// lost rows says so even with the learner off. The row's own file write can
+// be lost too; a later row reports what is then pending.
+func (w *deriveEventsWriter) writeDropRow() {
+	ev, tr, ln := w.eventsDrops.Load(), w.traceDrops.Load(), int64(w.linesLost)
+	if ev == w.reportedEvents && tr == w.reportedTraces && ln == w.reportedLinesLost {
+		return
+	}
+	if w.bucketStart.IsZero() {
+		w.enterBucket(w.now())
+	}
+	row := &deriveEventsModifierRow{Kind: "modifier", Ts: w.bucketStart.Unix(), EventTs: w.now().Unix(), Event: "dropped",
+		BucketS: int64(w.bucket / time.Second), BucketStart: w.bucketStart.Unix(),
+		EventsDropped: ev - w.reportedEvents, TraceDropped: tr - w.reportedTraces,
+		LinesDropped: ln - w.reportedLinesLost}
+	w.reportedEvents, w.reportedTraces, w.reportedLinesLost = ev, tr, ln
+	w.writeLine(row)
+}
+
 // flushFile writes the buffered lines to the file. On an error it gives
 // the file up (see writeFailed).
 func (w *deriveEventsWriter) flushFile() {
@@ -619,6 +654,7 @@ func (w *deriveEventsWriter) flushFile() {
 func (w *deriveEventsWriter) writeFailed(err error) {
 	name := w.file.Name()
 	w.droppedLines += w.buffered
+	w.linesLost += w.buffered
 	_ = w.closeFile() // fails with the same sticky error; the fd is still released
 	w.openFailures++
 	w.openRetryAt = w.now().Add(deriveEventsOpenRetry)
@@ -664,12 +700,14 @@ func (w *deriveEventsWriter) writeLine(v any) {
 	if w.day != today {
 		if !w.openRetryAt.IsZero() && w.now().Before(w.openRetryAt) {
 			w.droppedLines++
+			w.linesLost++
 			return
 		}
 		w.rollover(today)
 	}
 	if w.buf == nil {
 		w.droppedLines++
+		w.linesLost++
 		return
 	}
 	w.buffered++
@@ -831,8 +869,8 @@ func InitDerivationEvents() error {
 	if err != nil {
 		return err
 	}
-	w.start()
 	w.checks = cfg.Checks
+	w.start()
 	derivationEventsWriter = w
 	log.Infof("[DERIVE_EVENTS] writing to %s", cfg.Dir)
 	return nil
@@ -883,6 +921,7 @@ func (w *deriveEventsWriter) submit(ev deriveEventCheck) {
 	select {
 	case w.events <- ev:
 	default:
+		w.eventsDrops.Add(1)
 		deriveEventsDrops.Report(func(dropped int64) {
 			log.Warnf("[DERIVE_EVENTS] dropped %d events (queue full)", dropped)
 		})
@@ -896,6 +935,7 @@ func (w *deriveEventsWriter) submitTrace(row *deriveEventsModifierRow) {
 	w.submitMu.RLock()
 	defer w.submitMu.RUnlock()
 	if w.closed {
+		w.traceDrops.Add(1)
 		return
 	}
 	select {

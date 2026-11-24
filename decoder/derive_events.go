@@ -120,6 +120,9 @@ type deriveEventCheck struct {
 	Published publishedValues
 	// ToLearner marks a sighting the learner was sent.
 	ToLearner bool
+	// LearnerUnix is the server time the learner was given for that sighting
+	// (its events carry the server clock, not the map time in Time).
+	LearnerUnix int64
 }
 
 // publishedValues is what a record published before an encounter changed

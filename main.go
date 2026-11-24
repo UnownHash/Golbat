@@ -445,8 +445,10 @@ func main() {
 
 	log.Info("go routines have exited, flushing write-behind queue...")
 	decoder.FlushWriteBehindQueue()
-	decoder.FlushDerivationEvents()
+	// The learner first: its last trace rows go to the events writer, which
+	// must still be open to take them.
 	decoder.FlushDerivationModifiers()
+	decoder.FlushDerivationEvents()
 
 	// Preserve in-memory pokemon if enabled and not skipped via API
 	if cfg.PreserveInMemoryPokemon && cfg.PokemonMemoryOnly {

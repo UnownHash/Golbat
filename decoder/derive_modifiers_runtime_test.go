@@ -879,4 +879,20 @@ func TestEncounterFirstAndPublished(t *testing.T) {
 	if second.First || second.Published.Valid {
 		t.Errorf("second: First %v Published %+v, want neither", second.First, second.Published)
 	}
+
+	// A new record has published nothing: its first encounter has no Published.
+	n := &Pokemon{PokemonData: PokemonData{Id: Uint64Str(777888999121)}}
+	n.SetPokemonId(1)
+	n.SetSeenType(SeenTypeCodeWild)
+	n.SetWeather(null.IntFrom(int64(pogo.GameplayWeatherProto_NONE)))
+	n.newRecord = true
+	n.snapshotOldValues()
+	n.SetSeenType(SeenTypeCodeEncounter)
+	encounterBulbasaur(n)
+	if len(w.events) != 1 {
+		t.Fatalf("%d events for the new record, want 1", len(w.events))
+	}
+	if ev := <-w.events; !ev.First || ev.Published.Valid {
+		t.Errorf("new record: First %v Published %+v, want First and no Published", ev.First, ev.Published)
+	}
 }

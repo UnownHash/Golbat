@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,15 @@ func replayCheck(ts time.Time, cell int, cells []int64, delta int32) deriveEvent
 // writer, synchronously on an injected clock, sweeping at whole minutes of
 // event time as the replay does, and returns the log's directory.
 func simulateModifierLog(t *testing.T, checks string) string {
+	t.Helper()
+	return simulateModifierLogWith(t, checks, false)
+}
+
+// simulateModifierLogWith is simulateModifierLog; with sightings, a first
+// sighting of the scope arrives minutes after the last check, its map
+// time ten minutes before the server time the learner gets, and keeps the
+// modifier alive until later than without it.
+func simulateModifierLogWith(t *testing.T, checks string, sightings bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	clock := &testClock{modT0}
@@ -70,6 +80,21 @@ func simulateModifierLog(t *testing.T, checks string) string {
 		w.handle(ev)
 		rt.handle(newModifierEvent(ev))
 		drain()
+	}
+	if sightings {
+		// Two minutes on, a first sighting whose map time is ten minutes
+		// before the server time the learner gets: its row's ts, clamped to
+		// the bucket start, is before the modifier confirmed.
+		clock.t = ts.Add(2 * time.Minute)
+		s := agreeingEventCheck(clock.t.Add(-10 * time.Minute))
+		s.Sighting, s.ToLearner, s.LearnerUnix = true, true, clock.t.Unix()
+		s.Lat, s.Lon, s.CellID = 0, 0, cells[0]
+		w.handle(s)
+		me := newModifierEvent(s)
+		me.Unix = s.LearnerUnix
+		rt.handle(me)
+		drain()
+		ts = clock.t
 	}
 	// Sweep each whole minute until the modifier has ended unseen.
 	for m := ts.Truncate(time.Minute).Add(time.Minute); ; m = m.Add(time.Minute) {
@@ -122,6 +147,152 @@ func TestModReplayReproducesTrace(t *testing.T) {
 	}
 	if len(res.Incomplete) != 0 {
 		t.Fatalf("incomplete %v", res.Incomplete)
+	}
+}
+
+// Sightings carry the learner's own (server) time: one whose map time (the
+// row's ts, clamped to the bucket) is before the modifier confirmed still
+// counts in sightings_applied as the live learner counted it.
+func TestModReplayReproducesTraceWithSightings(t *testing.T) {
+	dir := simulateModifierLogWith(t, "all", true)
+	files := replayFiles(t, dir)
+	res, err := ReplayModifierLog(files, ModifierReplayOptions{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Mismatched != 0 || res.Compared < 6 {
+		t.Fatalf("compared %d mismatched %d, want >= 6 and 0 (incomplete %v)", res.Compared, res.Mismatched, res.Incomplete)
+	}
+	applied := func(rows []map[string]any) any {
+		for _, r := range rows {
+			if r["kind"] == "modifier" && r["event"] == "ended" {
+				return r["sightings_applied"]
+			}
+		}
+		return nil
+	}
+	var replayed []map[string]any
+	for _, raw := range res.Rows {
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		replayed = append(replayed, m)
+	}
+	logged := readEventLines(t, files[0])
+	if l, r := applied(logged), applied(replayed); l != 1.0 || r != l {
+		t.Fatalf("sightings_applied on ended: logged %v replayed %v, want 1 in both", l, r)
+	}
+}
+
+// Every start row is a restart: a learner that saw 6 matches before one and
+// 6 after never confirms (10 needed), and rows before the first start row
+// are not fed.
+func TestModReplayRestartResetsLearner(t *testing.T) {
+	cells := []int64{}
+	for _, c := range modWideCells(12) {
+		cells = append(cells, int64(c))
+	}
+	write := func(preFirstStart bool) []string {
+		dir := t.TempDir()
+		clock := &testClock{modT0}
+		w := newTestDeriveEventsWriter(t, dir, clock)
+		w.checks = "all"
+		ts, fed := modT0, 0
+		feed := func(n int) {
+			for i := fed; i < fed+n; i++ {
+				ts = ts.Add(time.Second)
+				clock.t = ts
+				w.handle(replayCheck(ts, i%len(cells), cells, 5))
+			}
+			fed += n
+		}
+		if preFirstStart {
+			feed(12) // would confirm on its own
+		}
+		clock.t = ts.Add(time.Second)
+		ts = clock.t
+		w.handleTrace(modifierParamsRow(defaultModifierParams(), "all", ts.Unix()))
+		feed(6)
+		clock.t = ts.Add(time.Second)
+		ts = clock.t
+		w.handleTrace(modifierParamsRow(defaultModifierParams(), "all", ts.Unix())) // restart
+		feed(6)
+		if err := w.close(); err != nil {
+			t.Fatal(err)
+		}
+		return replayFiles(t, dir)
+	}
+	for _, pre := range []bool{false, true} {
+		res, err := ReplayModifierLog(write(pre), ModifierReplayOptions{}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := replayEventTs(t, res.Rows, "confirmed"); ok {
+			t.Errorf("pre=%v: confirmed across a restart or from rows before the first start", pre)
+		}
+		if _, ok := replayEventTs(t, res.Rows, "candidate"); !ok {
+			t.Errorf("pre=%v: no candidate row", pre)
+		}
+	}
+}
+
+// A replay with To set does not sweep past To: a modifier not yet unseen at
+// To has not ended, though the log has its end hours later.
+func TestModReplayTailBoundedByTo(t *testing.T) {
+	files := replayFiles(t, simulateModifierLog(t, "all"))
+	full, err := ReplayModifierLog(files, ModifierReplayOptions{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := replayEventTs(t, full.Rows, "ended"); !ok {
+		t.Fatal("full replay has no ended row")
+	}
+	res, err := ReplayModifierLog(files, ModifierReplayOptions{To: modT0.Add(30 * time.Second)}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts, ok := replayEventTs(t, res.Rows, "ended"); ok {
+		t.Fatalf("replay bounded to To has an ended row at %d", ts)
+	}
+}
+
+// Writer-side drops (events queue, lines lost to an outage, trace rows) are
+// written as a dropped row and make a replay incomplete.
+func TestModReplayWriterDropsIncomplete(t *testing.T) {
+	clock := &testClock{modT0}
+	dir := t.TempDir()
+	w := newTestDeriveEventsWriter(t, dir, clock)
+	w.handleTrace(modifierParamsRow(defaultModifierParams(), "all", modT0.Unix()))
+	w.eventsDrops.Add(4)
+	w.traceDrops.Add(2)
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	files := replayFiles(t, dir)
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, line := range strings.Split(string(data), "\n") {
+		var row deriveEventsModifierRow
+		if json.Unmarshal([]byte(line), &row) == nil && row.Event == "dropped" {
+			found = row.EventsDropped == 4 && row.TraceDropped == 2
+		}
+	}
+	if !found {
+		t.Fatalf("no dropped row with events_dropped 4 and trace_dropped 2 in:\n%s", data)
+	}
+	res, err := ReplayModifierLog(files, ModifierReplayOptions{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(res.Incomplete, "events log dropped") {
+		t.Errorf("incomplete %v lacks %q", res.Incomplete, "events log dropped")
+	}
+	if slices.Contains(res.Incomplete, "learner dropped") {
+		t.Errorf("incomplete %v blames the learner", res.Incomplete)
 	}
 }
 

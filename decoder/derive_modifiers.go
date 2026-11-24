@@ -413,7 +413,9 @@ func (l *modifierLearner) feed(ev modifierEvent, zone string) []modifierTransiti
 	if ev.Sighting {
 		if st != nil {
 			st.markSeen(zone, ev.Cell, now)
-			st.countSighting(zone, ev.Cell)
+			if l.tracing { // SightingsApplied is trace-only
+				st.countSighting(zone, ev.Cell)
+			}
 		}
 		return out
 	}

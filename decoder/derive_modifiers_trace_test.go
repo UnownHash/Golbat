@@ -187,6 +187,32 @@ func TestTraceSightingsApplied(t *testing.T) {
 	}
 }
 
+// SightingsApplied is trace-only: with tracing off the learner does not count.
+func TestSightingsAppliedNotCountedWithoutTracing(t *testing.T) {
+	l := newModifierLearner(defaultModifierParams())
+	cells := modWideCells(12)
+	confirmLevel(t, l, modT0, cells)
+	ev := modCheck(modT0.Add(time.Second), cells[3])
+	asSighting(&ev)
+	l.feed(ev, modZone)
+	if m := onlyActive(t, l); m.SightingsApplied != 0 {
+		t.Fatalf("sightings applied %d with tracing off, want 0", m.SightingsApplied)
+	}
+}
+
+// A trace row submitted after shutdown is counted as dropped, not lost
+// silently, and written as the writer's dropped row.
+func TestSubmitTraceAfterShutdownCounted(t *testing.T) {
+	dir := t.TempDir()
+	w := newTestDeriveEventsWriter(t, dir, &testClock{t: modT0})
+	w.start()
+	w.shutdown()
+	w.submitTrace(&deriveEventsModifierRow{Kind: "modifier", Event: "state"})
+	if got := w.traceDrops.Load(); got != 1 {
+		t.Fatalf("traceDrops %d after a closed-writer submit, want 1", got)
+	}
+}
+
 func readTraceRows(t *testing.T, dir string, w *deriveEventsWriter) []map[string]any {
 	t.Helper()
 	if err := w.close(); err != nil {

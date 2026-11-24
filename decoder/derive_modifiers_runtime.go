@@ -276,17 +276,21 @@ func submitDerivationModifierEvent(ev modifierEvent) bool {
 // the learner, only when its scope has an active zone-wide modifier (it feeds that modifier's last-seen time). With none it costs one
 // atomic load and sends nothing. The save path calls it only when
 // derivationModifierLearnerOn, so a learner that is off costs a branch.
-// It reports whether the sighting was sent.
-func submitDerivationModifierSighting(p *Pokemon, now int64) bool {
-	if !derivationModifierLearnerOn {
-		return false
+// It returns the server time the learner was given and whether the sighting
+// was sent.
+func submitDerivationModifierSighting(p *Pokemon, now int64) (int64, bool) {
+	r := derivationModifierRuntime
+	if !derivationModifierLearnerOn || r == nil {
+		return 0, false
 	}
 	if !derivationModifierIndex.Load().wantsSighting(int32(p.PokemonId), int32(p.Form.ValueOrZero()),
 		p.IsStrong.ValueOrZero()) {
-		return false
+		return 0, false
 	}
-	// now (the sighting's map time) is replaced by the server clock at submit.
-	return submitDerivationModifierEvent(newModifierEvent(newDeriveEventSighting(p, time.Unix(now, 0))))
+	// now (the sighting's map time) is replaced by the server clock.
+	ev := newModifierEvent(newDeriveEventSighting(p, time.Unix(now, 0)))
+	ev.Unix = time.Now().Unix()
+	return ev.Unix, r.submit(ev)
 }
 
 // QueueLen reports the learner's backlog for metrics.

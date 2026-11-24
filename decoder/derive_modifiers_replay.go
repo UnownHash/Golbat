@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"bufio"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -47,6 +48,12 @@ const modReplayTolerance = 60
 var modReplayCompared = []string{"candidate", "confirmed", "ended", "zone_wide_on", "zone_wide_off",
 	"paused", "unpaused"}
 
+// modReplayStart is a start row: the learner (re)started at unix.
+type modReplayStart struct {
+	unix   int64
+	params *deriveEventsModParams
+}
+
 // modReplayInput is one row the replay feeds, with its time order.
 type modReplayInput struct {
 	unix int64
@@ -66,9 +73,9 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 
 	var inputs []modReplayInput
 	var logged []*deriveEventsModifierRow
-	var params *deriveEventsModParams
+	var starts []modReplayStart
 	var maxTs, lastEnded int64
-	haveCheck, dropped := false, false
+	haveCheck, dropped, writerDropped := false, false, false
 	var truncated []string
 	for _, f := range files {
 		rows, err := readReplayFile(f)
@@ -104,8 +111,11 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 				if err := json.Unmarshal(line, &s); err != nil {
 					return nil, fmt.Errorf("%s: %w", f, err)
 				}
-				if modReplayInRange(s.Ts, opt) {
-					inputs = append(inputs, modReplayInput{s.Ts, modifierSightingFromRow(&s), s.Zone})
+				if s.EventTs == 0 {
+					s.EventTs = s.Ts
+				}
+				if modReplayInRange(s.EventTs, opt) {
+					inputs = append(inputs, modReplayInput{s.EventTs, modifierSightingFromRow(&s), s.Zone})
 				}
 			case "modifier":
 				var m deriveEventsModifierRow
@@ -117,13 +127,16 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 				}
 				switch m.Event {
 				case "start":
-					if params == nil {
-						params = m.Params
+					if m.Params != nil {
+						starts = append(starts, modReplayStart{m.EventTs, m.Params})
 					}
 				case "dropped":
-					dropped = true
+					dropped = dropped || m.Dropped > 0
+					writerDropped = writerDropped || m.EventsDropped > 0 || m.LinesDropped > 0 || m.TraceDropped > 0
 				case "ended":
-					lastEnded = max(lastEnded, m.EventTs)
+					if opt.To.IsZero() || m.EventTs < opt.To.Unix() {
+						lastEnded = max(lastEnded, m.EventTs)
+					}
 				}
 				if modReplayInRange(m.EventTs, opt) {
 					maxTs = max(maxTs, m.EventTs)
@@ -141,8 +154,19 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 		}
 		return 0
 	})
+	// The live learner is in memory: every start row is a restart with an
+	// empty learner. Rows before the first start row were fed to a learner
+	// the log does not show, so they are used only with no start row at all.
+	slices.SortStableFunc(starts, func(a, b modReplayStart) int { return cmp.Compare(a.unix, b.unix) })
+	if len(starts) > 0 {
+		inputs = slices.DeleteFunc(inputs, func(in modReplayInput) bool { return in.unix < starts[0].unix })
+	}
 
 	res := &ModifierReplayResult{}
+	var params *deriveEventsModParams
+	if len(starts) > 0 {
+		params = starts[0].params
+	}
 	if params == nil {
 		res.Incomplete = append(res.Incomplete, "no start row")
 	}
@@ -156,26 +180,48 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 	if dropped {
 		res.Incomplete = append(res.Incomplete, "learner dropped")
 	}
+	if writerDropped {
+		res.Incomplete = append(res.Incomplete, "events log dropped")
+	}
 	res.Incomplete = append(res.Incomplete, truncated...)
 
-	p := defaultModifierParams()
-	if params != nil {
-		p = modifierParams{Start: params.Start, Confirm: params.Confirm,
-			Window: time.Duration(params.WindowS) * time.Second, Unseen: time.Duration(params.UnseenS) * time.Second}
-	}
-	if opt.Start > 0 {
-		p.Start = opt.Start
-	}
-	if opt.Confirm > 0 {
-		p.Confirm = opt.Confirm
-	}
-	if opt.Window > 0 {
-		p.Window = opt.Window
-	}
-	if opt.Unseen > 0 {
-		p.Unseen = opt.Unseen
+	paramsFor := func(row *deriveEventsModParams) modifierParams {
+		p := defaultModifierParams()
+		if row != nil {
+			p = modifierParams{Start: row.Start, Confirm: row.Confirm,
+				Window: time.Duration(row.WindowS) * time.Second, Unseen: time.Duration(row.UnseenS) * time.Second}
+		}
+		if opt.Start > 0 {
+			p.Start = opt.Start
+		}
+		if opt.Confirm > 0 {
+			p.Confirm = opt.Confirm
+		}
+		if opt.Window > 0 {
+			p.Window = opt.Window
+		}
+		if opt.Unseen > 0 {
+			p.Unseen = opt.Unseen
+		}
+		return p
 	}
 
+	// The learner at the first input uses the latest start row at or before
+	// it; later in-range start rows restart it.
+	var restarts []modReplayStart
+	var cur *deriveEventsModParams
+	if len(inputs) > 0 {
+		cur = params
+		for _, st := range starts {
+			switch {
+			case st.unix <= inputs[0].unix:
+				cur = st.params
+			case modReplayInRange(st.unix, opt):
+				restarts = append(restarts, st)
+			}
+		}
+	}
+	p := paramsFor(cur)
 	r := &modReplay{l: newModifierLearner(p), res: res, cells: make(map[s2.CellID]struct{})}
 	r.l.tracing = true
 	if len(inputs) > 0 {
@@ -183,6 +229,15 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 		r.next = (inputs[0].unix/60 + 1) * 60
 	}
 	for _, in := range inputs {
+		for len(restarts) > 0 && restarts[0].unix <= in.unix {
+			r.sweepTo(restarts[0].unix)
+			p = paramsFor(restarts[0].params)
+			r.l = newModifierLearner(p)
+			r.l.tracing = true
+			clear(r.cells)
+			r.add(modifierParamsRow(p, checks, restarts[0].unix))
+			restarts = restarts[1:]
+		}
 		r.sweepTo(in.unix)
 		r.drain(r.l.feed(in.ev, r.zone(in.ev.Cell, in.zone)))
 		maxTs = max(maxTs, in.unix)
@@ -191,12 +246,17 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 		// A modifier's end is stamped with its last-seen time, and the live
 		// worker swept at least until it had been unseen long enough, so
 		// sweep as far as the last logged end implies (never further than
-		// that evidence), and at least over the logged rows' time.
+		// that evidence), and at least over the logged rows' time. Never
+		// past To.
 		horizon := maxTs
 		if lastEnded > 0 {
 			horizon = max(horizon, lastEnded+int64(max(p.Unseen, p.Window)/time.Second)+60)
 		}
-		r.sweepTo((horizon + 59) / 60 * 60)
+		horizon = (horizon + 59) / 60 * 60
+		if !opt.To.IsZero() {
+			horizon = min(horizon, opt.To.Unix())
+		}
+		r.sweepTo(horizon)
 	}
 	if compare {
 		res.Compared, res.Mismatched = compareModifierRows(res.Rows, logged)
@@ -325,7 +385,7 @@ func modifierEventFromRow(d *deriveEventsDeviation) modifierEvent {
 
 // modifierSightingFromRow is the learner's event for a sighting row.
 func modifierSightingFromRow(s *deriveEventsSighting) modifierEvent {
-	return modifierEvent{Unix: s.Ts, Cell: cellFromToken(s.Cell), PokemonID: s.PokemonID, Form: s.Form,
+	return modifierEvent{Unix: cmp.Or(s.EventTs, s.Ts), Cell: cellFromToken(s.Cell), PokemonID: s.PokemonID, Form: s.Form,
 		Strong: s.Strong, Sighting: true}
 }
 

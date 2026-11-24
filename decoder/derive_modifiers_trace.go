@@ -149,8 +149,14 @@ type deriveEventsModifierRow struct {
 	Excluded         int `json:"excluded"`
 	SightingsApplied int `json:"sightings_applied"`
 
-	Params  *deriveEventsModParams `json:"params,omitempty"`
-	Dropped int64                  `json:"dropped,omitempty"`
+	Params *deriveEventsModParams `json:"params,omitempty"`
+	// Dropped is the learner events its queue dropped (runtime rows). The
+	// writer's own dropped row carries the writer-side counts: events its
+	// queue dropped, lines lost to a file outage, learner trace rows dropped.
+	Dropped       int64 `json:"dropped,omitempty"`
+	EventsDropped int64 `json:"events_dropped,omitempty"`
+	LinesDropped  int64 `json:"lines_dropped,omitempty"`
+	TraceDropped  int64 `json:"trace_dropped,omitempty"`
 }
 
 type deriveEventsModScope struct {
