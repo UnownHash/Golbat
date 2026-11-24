@@ -485,17 +485,22 @@ func (w *deriveEventsWriter) locate(ev deriveEventCheck) (string, string, int32)
 	return cell.ToToken(), loc.String(), int32(offset / 60)
 }
 
-// location returns the shared *time.Location for a zone name, UTC for ""
-// or a name that does not load.
+// unknownZone is the UTC-offset location used when a cell's zone name is
+// empty or does not load. Its name is "", so rows record zone "" (unknown),
+// never a real UTC zone, as the learner's zone is "" when unknown.
+var unknownZone = time.FixedZone("", 0)
+
+// location returns the shared *time.Location for a zone name, unknownZone
+// for "" or a name that does not load.
 func (w *deriveEventsWriter) location(name string) *time.Location {
 	if name == "" {
-		return time.UTC
+		return unknownZone
 	}
 	loc, ok := w.locations[name]
 	if !ok {
 		var err error
 		if loc, err = time.LoadLocation(name); err != nil {
-			loc = time.UTC
+			loc = unknownZone
 		}
 		w.locations[name] = loc
 	}

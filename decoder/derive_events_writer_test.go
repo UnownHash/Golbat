@@ -1104,3 +1104,32 @@ func TestEventsSightingRow(t *testing.T) {
 		t.Error("deviations mode wrote a sighting row")
 	}
 }
+
+// An unknown zone (empty lookup, failed load, or no cell) is written as "",
+// never "UTC"; a real zone keeps its IANA name.
+func TestEventsZoneUnknownIsEmpty(t *testing.T) {
+	now := time.Date(2026, 7, 15, 10, 3, 0, 0, time.UTC)
+	clock := &testClock{now}
+	w := newTestDeriveEventsWriter(t, t.TempDir(), clock)
+	defer func() { _ = w.close() }()
+
+	ev := agreeingEventCheck(now)
+	if _, zone, _ := w.locate(ev); zone != "Europe/London" {
+		t.Errorf("zone %q, want Europe/London", zone)
+	}
+	if loc := w.location(""); loc.String() != "" {
+		t.Errorf("empty lookup gives zone %q, want empty", loc)
+	}
+	if loc := w.location("Not/AZone"); loc.String() != "" {
+		t.Errorf("unloadable zone gives %q, want empty", loc)
+	}
+	ev.Lat, ev.Lon = 10, 10
+	cell := s2.CellIDFromLatLng(s2.LatLngFromDegrees(10, 10)).Parent(deriveEventsCellLevel)
+	w.zones[cell] = w.location("")
+	if tok, zone, off := w.locate(ev); tok == "" || zone != "" || off != 0 {
+		t.Errorf("unknown zone: %q %q %d, want a cell, zone empty, offset 0", tok, zone, off)
+	}
+	if tok, zone, _ := w.locate(deriveEventCheck{Time: now}); tok != "" || zone != "" {
+		t.Errorf("no cell: %q %q", tok, zone)
+	}
+}
