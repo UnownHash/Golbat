@@ -63,6 +63,13 @@ type modifierRuntime struct {
 	clones    int
 
 	events chan modifierEvent
+	// writer receives the learner trace (nil: tracing off). drops counts
+	// the events submit dropped; lastDrops is the count a dropped row last
+	// reported, lastBucket the writer bucket of the last sweep.
+	writer     *deriveEventsWriter
+	drops      atomic.Int64
+	lastDrops  int64
+	lastBucket time.Time
 	// submitMu orders submit against shutdown, as in deriveEventsWriter.
 	submitMu sync.RWMutex
 	closed   bool
@@ -232,6 +239,7 @@ func InitDerivationModifiers() error {
 		return err
 	}
 	r := newModifierRuntime(p, deriveModifiersQueueSize)
+	r.setTrace(derivationEventsWriter)
 	r.start()
 	derivationModifierRuntime = r
 	derivationModifierLearnerOn = true
@@ -284,7 +292,19 @@ func submitDerivationModifierSighting(p *Pokemon, now int64) bool {
 // QueueLen reports the learner's backlog for metrics.
 func (r *modifierRuntime) QueueLen() int { return len(r.events) }
 
+// setTrace makes the learner trace its decisions to w (nil: off). Call it
+// before start.
+func (r *modifierRuntime) setTrace(w *deriveEventsWriter) {
+	r.writer = w
+	r.learner.tracing = w != nil
+}
+
 func (r *modifierRuntime) start() {
+	if r.writer != nil {
+		now := r.clock()
+		r.writer.submitTrace(modifierParamsRow(r.learner.p, now.Unix()))
+		r.lastBucket = now.UTC().Truncate(r.writer.bucket)
+	}
 	r.done = make(chan struct{})
 	go func() {
 		defer close(r.done)
@@ -305,7 +325,7 @@ func (r *modifierRuntime) run() {
 			}
 			r.handle(ev)
 		case now := <-ticker.C:
-			r.publish(r.learner.sweep(now))
+			r.sweep(now)
 		}
 	}
 }
@@ -313,6 +333,42 @@ func (r *modifierRuntime) run() {
 // handle feeds one event in its cell's zone.
 func (r *modifierRuntime) handle(ev modifierEvent) {
 	r.publish(r.learner.feed(ev, r.zone(ev.Cell)))
+	r.drainTrace()
+}
+
+// sweep ends the unseen modifiers as of now, and when the writer's bucket
+// has changed since the last sweep writes the bucket's state rows.
+func (r *modifierRuntime) sweep(now time.Time) {
+	r.publish(r.learner.sweep(now))
+	r.drainTrace()
+	if r.writer == nil {
+		return
+	}
+	b := now.UTC().Truncate(r.writer.bucket)
+	last := r.lastBucket
+	r.lastBucket = b
+	if last.IsZero() || b.Equal(last) {
+		return
+	}
+	for _, tr := range r.learner.stateTraces(now.Unix()) {
+		r.writer.submitTrace(newModifierRow("state", tr))
+	}
+	if d := r.drops.Load(); d > r.lastDrops {
+		r.writer.submitTrace(&deriveEventsModifierRow{Kind: "modifier", Ts: now.Unix(), Event: "dropped",
+			Dropped: d - r.lastDrops})
+		r.lastDrops = d
+	}
+}
+
+// drainTrace hands the learner's decisions since the last call to the
+// writer as rows.
+func (r *modifierRuntime) drainTrace() {
+	if r.writer == nil {
+		return
+	}
+	for _, tr := range r.learner.takeTrace() {
+		r.writer.submitTrace(newModifierRow(tr.Kind.String(), tr))
+	}
 }
 
 // zone is the IANA timezone at cell's centre, "" for cell 0 or an unknown
@@ -471,6 +527,7 @@ func (r *modifierRuntime) submit(ev modifierEvent) bool {
 	case r.events <- ev:
 		return true
 	default:
+		r.drops.Add(1)
 		deriveModifierDrops.Report(func(dropped int64) {
 			log.Warnf("[DERIVE_MODIFIER] dropped %d events (queue full)", dropped)
 		})

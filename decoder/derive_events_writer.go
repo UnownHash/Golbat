@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang/geo/s2"
@@ -40,6 +41,8 @@ const (
 	deriveEventsDayLayout  = "2006-01-02"
 	// deriveEventsQueueSize is the capacity of the writer's events channel.
 	deriveEventsQueueSize = 65536
+	// deriveEventsTraceQueueSize is the capacity of the learner trace channel.
+	deriveEventsTraceQueueSize = 4096
 	// deriveEventsOpenRetry is how long the writer drops lines after failing
 	// to open the day's file before trying again.
 	deriveEventsOpenRetry = time.Minute
@@ -67,6 +70,11 @@ type deriveEventsWriter struct {
 
 	// events is drained by run; closing it makes run close the writer.
 	events chan deriveEventCheck
+	// traces carries the learner's trace rows; closed with events. A full
+	// queue drops the row (traceDrops counts them).
+	traces     chan *deriveEventsModifierRow
+	traceDrops atomic.Int64
+	traceDrop  util.DropReporter
 	// submitMu orders submit against shutdown: submit sends under the read
 	// lock and shutdown closes events under the write lock after setting
 	// closed, so a send can never reach a closed channel.
@@ -273,6 +281,7 @@ func newDeriveEventsWriter(dir string, bucket time.Duration, retainDays int,
 	w := &deriveEventsWriter{
 		dir: dir, bucket: bucket, retainDays: retainDays, now: now, salt: salt,
 		events:    make(chan deriveEventCheck, deriveEventsQueueSize),
+		traces:    make(chan *deriveEventsModifierRow, deriveEventsTraceQueueSize),
 		summaries: make(map[deriveEventsSummaryKey]*deriveEventsSummary),
 		zones:     make(map[s2.CellID]*time.Location),
 		locations: make(map[string]*time.Location),
@@ -344,10 +353,31 @@ func (w *deriveEventsWriter) saltedHash(s string) string {
 func (w *deriveEventsWriter) run() {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	traces := w.traces
 	for {
 		select {
+		case row, ok := <-traces:
+			if !ok {
+				traces = nil
+				continue
+			}
+			w.handleTrace(row)
 		case ev, ok := <-w.events:
 			if !ok {
+				// Write the trace rows queued so far (shutdown closes the
+				// trace channel too, after refusing further submits).
+				for drained := false; !drained; {
+					select {
+					case row, ok := <-w.traces:
+						if !ok {
+							drained = true
+						} else {
+							w.handleTrace(row)
+						}
+					default:
+						drained = true
+					}
+				}
 				if err := w.close(); err != nil {
 					log.Warnf("[DERIVE_EVENTS] close: %v", err)
 				}
@@ -371,13 +401,7 @@ func (w *deriveEventsWriter) handle(ev deriveEventCheck) {
 	if now := w.now(); at.After(now) {
 		at = now
 	}
-	b := at.UTC().Truncate(w.bucket)
-	if !w.bucketStart.IsZero() && b.After(w.bucketStart) {
-		w.flushBucket(false)
-	}
-	if w.bucketStart.IsZero() {
-		w.bucketStart = b
-	}
+	w.enterBucket(at)
 
 	cell, zone, offset := w.locate(ev)
 	key := deriveEventsSummaryKey{ev.PokemonID, ev.Form, ev.Strong, ev.Boosted, offset}
@@ -416,6 +440,32 @@ func (w *deriveEventsWriter) handle(ev deriveEventCheck) {
 	if ev.Agree.Deviates() || w.checks == "all" || ev.publishedDiffers() {
 		w.writeLine(w.deviationRow(ev, w.rowTs(at), cell, zone, offset))
 	}
+}
+
+// enterBucket opens the bucket holding at (already capped at the clock),
+// first flushing the current one when at is in a later one.
+func (w *deriveEventsWriter) enterBucket(at time.Time) {
+	b := at.UTC().Truncate(w.bucket)
+	if !w.bucketStart.IsZero() && b.After(w.bucketStart) {
+		w.flushBucket(false)
+	}
+	if w.bucketStart.IsZero() {
+		w.bucketStart = b
+	}
+}
+
+// handleTrace writes a learner trace row in the bucket of its time, capped
+// at the clock like a check, with its bucket fields and an ordering ts
+// clamped into the bucket.
+func (w *deriveEventsWriter) handleTrace(row *deriveEventsModifierRow) {
+	at := time.Unix(row.Ts, 0)
+	if now := w.now(); at.After(now) {
+		at = now
+	}
+	w.enterBucket(at)
+	row.Ts = w.rowTs(at)
+	row.BucketS, row.BucketStart = int64(w.bucket/time.Second), w.bucketStart.Unix()
+	w.writeLine(row)
 }
 
 // rowTs is at (an event time capped at the clock) as a row's ordering time:
@@ -838,13 +888,33 @@ func (w *deriveEventsWriter) submit(ev deriveEventCheck) {
 	}
 }
 
-// shutdown refuses further submits, closes the channel (making run drain
+// submitTrace queues a learner trace row without ever blocking the learner;
+// a full queue (or a closed writer) drops it, counted in traceDrops and
+// reported at most once a second.
+func (w *deriveEventsWriter) submitTrace(row *deriveEventsModifierRow) {
+	w.submitMu.RLock()
+	defer w.submitMu.RUnlock()
+	if w.closed {
+		return
+	}
+	select {
+	case w.traces <- row:
+	default:
+		w.traceDrops.Add(1)
+		w.traceDrop.Report(func(dropped int64) {
+			log.Warnf("[DERIVE_EVENTS] dropped %d learner trace rows (queue full)", dropped)
+		})
+	}
+}
+
+// shutdown refuses further submits, closes the channels (making run drain
 // and close the writer) and waits for run to finish. Idempotent.
 func (w *deriveEventsWriter) shutdown() {
 	w.submitMu.Lock()
 	if !w.closed {
 		w.closed = true
 		close(w.events)
+		close(w.traces)
 	}
 	w.submitMu.Unlock()
 	if w.done != nil {

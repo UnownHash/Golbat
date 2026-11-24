@@ -169,6 +169,12 @@ type modVerdict struct {
 	// byEffect: the latest fresh entry that says anything is another effect
 	// (what displaced this one when on turns false).
 	byEffect bool
+	// fresh, match and cells are the counts the verdict rests on: the fresh
+	// entries that say anything, those that are the effect, and the distinct
+	// cells of those. cellList holds those cells (the first cells of them),
+	// filled only for a tracing judge (judgeTrace).
+	fresh, match, cells int
+	cellList            [modRecordSize]s2.CellID
 }
 
 // lost is the reason a modifier with this verdict is not zone-wide.
@@ -190,6 +196,12 @@ func (v modVerdict) lost() string {
 // another pin of the slot it is an agreement like any other, from either
 // ring.
 func (r *modRecord) judge(id int32, pin bool, need modJudge, cut int64) modVerdict {
+	return r.judgeCells(id, pin, need, cut, false)
+}
+
+// judgeCells is judge, also reporting the matching cells in the verdict's
+// cellList when withCells.
+func (r *modRecord) judgeCells(id int32, pin bool, need modJudge, cut int64, withCells bool) modVerdict {
 	var (
 		v            modVerdict
 		cells        [modRecordSize]s2.CellID
@@ -234,6 +246,10 @@ func (r *modRecord) judge(id int32, pin bool, need modJudge, cut int64) modVerdi
 	share := 4*match >= 3*fresh
 	if need.stay {
 		share = 2*match > fresh
+	}
+	v.fresh, v.match, v.cells = fresh, match, nCells
+	if withCells {
+		v.cellList = cells
 	}
 	v.on = !v.thin && match > 0 && share && nCells >= need.cells && modCellsSpread(cells[:nCells])
 	return v
@@ -322,7 +338,7 @@ func (l *modifierLearner) judgeZone(t *modTrack, rec *modRecord, unix int64) {
 		if m.ZoneWide && m.Status == modConfirmed {
 			need = modJudgeStay(l.p)
 		}
-		v = rec.judge(t.id, t.key.Type == modMovePin, need, unix-int64(l.p.Unseen/time.Second))
+		v = rec.judgeCells(t.id, t.key.Type == modMovePin, need, unix-int64(l.p.Unseen/time.Second), l.tracing)
 	}
 	on := v.on && m.Zone != "" && !t.overflow
 	if !on {
@@ -335,6 +351,13 @@ func (l *modifierLearner) judgeZone(t *modTrack, rec *modRecord, unix int64) {
 		return
 	}
 	m.ZoneWide = on
+	if l.tracing {
+		kind, lost := modTraceZoneOn, ""
+		if !on {
+			kind, lost = modTraceZoneOff, t.lost
+		}
+		l.emit(kind, m, l.now, 0, v, lost)
+	}
 	if on {
 		l.changed(m, modGrowth)
 	} else {

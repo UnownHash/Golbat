@@ -95,6 +95,9 @@ func (l *modifierLearner) missed(m *derivationModifier) {
 	}
 	if m.missRun >= modPauseAfter && !m.Paused {
 		m.Paused = true
+		if l.tracing {
+			l.emit(modTracePaused, m, l.now, 0, modVerdict{}, "")
+		}
 		l.changed(m, modShrink)
 	}
 }
@@ -105,6 +108,9 @@ func (l *modifierLearner) matched(m *derivationModifier) {
 	m.missRun = 0
 	if m.Paused {
 		m.Paused = false
+		if l.tracing {
+			l.emit(modTraceUnpaused, m, l.now, 0, modVerdict{}, "")
+		}
 		l.changed(m, modGrowth)
 	}
 }
@@ -134,6 +140,9 @@ func (l *modifierLearner) exclude(t *modTrack, cell s2.CellID) bool {
 		return true
 	}
 	if len(m.Excluded) >= l.excludedCap(m.Zone) {
+		if l.tracing && !t.overflow {
+			l.emit(modTraceOverflow, m, l.now, cell, modVerdict{}, "")
+		}
 		t.overflow = true
 		return false
 	}
@@ -142,6 +151,9 @@ func (l *modifierLearner) exclude(t *modTrack, cell s2.CellID) bool {
 	}
 	m.Excluded[cell] = struct{}{}
 	m.excludedVersion++
+	if l.tracing {
+		l.emit(modTraceExcluded, m, l.now, cell, modVerdict{}, "")
+	}
 	if m.ZoneWide { // not looked up, nor listed, until zone-wide
 		l.changed(m, modShrink)
 	}
@@ -157,6 +169,9 @@ func (l *modifierLearner) readmit(t *modTrack, cell s2.CellID) {
 	}
 	delete(m.Excluded, cell)
 	m.excludedVersion++
+	if l.tracing {
+		l.emit(modTraceReadmitted, m, l.now, cell, modVerdict{}, "")
+	}
 	if m.ZoneWide {
 		l.changed(m, modGrowth)
 	}

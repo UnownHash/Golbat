@@ -265,6 +265,9 @@ func (l *modifierLearner) sizeOpen(t *modTrack, st *modScopeState, now time.Time
 		mod.Interval = next
 		t.located++
 	}
+	if l.tracing && (mod.Interval.HasLo || mod.Interval.HasHi) {
+		l.emit(modTraceInterval, mod, now.Unix(), 0, modVerdict{}, "")
+	}
 	rec := st.record(t.dim)
 	*rec = modRecord{}
 	for _, pd := range t.pending {
@@ -318,6 +321,9 @@ func (l *modifierLearner) sizeRoll(t *modTrack, rec *modRecord, ev modifierEvent
 		}
 		if changed {
 			m.Interval = next
+			if l.tracing {
+				l.emit(modTraceInterval, m, l.now, 0, modVerdict{}, "")
+			}
 			l.changed(m, modShrink) // a moved interval can reclassify a record
 		}
 		if dev {

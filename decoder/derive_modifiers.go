@@ -170,6 +170,10 @@ type derivationModifier struct {
 	// a match (for size, the rolls its intervals refuse).
 	Observations   int
 	Contradictions int
+	// SightingsApplied counts the scope's first sightings in a cell the
+	// modifier covered while confirmed and not paused. Evidence for the
+	// events log only: not versioned, not published.
+	SightingsApplied int
 	// ZoneWide: the modifier covers its zone, less the Excluded cells. It is
 	// a modifier's only coverage (design §9).
 	ZoneWide bool
@@ -353,6 +357,11 @@ type modifierLearner struct {
 	zoneCells map[string]*modZoneCells
 	// dirty records the non-transition changes since the last takeDirty.
 	dirty modDirty
+	// tracing: record each decision in trace (derive_modifiers_trace.go);
+	// now is the event time of the feed or sweep in progress.
+	tracing bool
+	trace   []modTrace
+	now     int64
 }
 
 // modChange is what a non-transition change does to a modifier's index
@@ -394,6 +403,7 @@ func newModifierLearner(p modifierParams) *modifierLearner {
 // check counts: the decode site sends each spawn's first encounter only.
 func (l *modifierLearner) feed(ev modifierEvent, zone string) []modifierTransition {
 	now := time.Unix(ev.Unix, 0).UTC()
+	l.now = ev.Unix
 	out := l.endUnseen(now, nil)
 	if ev.Unix >= l.nextPrune {
 		out = l.prune(now, out)
@@ -403,6 +413,7 @@ func (l *modifierLearner) feed(ev modifierEvent, zone string) []modifierTransiti
 	if ev.Sighting {
 		if st != nil {
 			st.markSeen(zone, ev.Cell, now)
+			st.countSighting(zone, ev.Cell)
 		}
 		return out
 	}
@@ -439,6 +450,7 @@ func (l *modifierLearner) feed(ev modifierEvent, zone string) []modifierTransiti
 // sweep ends the active modifiers unseen for longer than Unseen, at the
 // time last seen, and prunes.
 func (l *modifierLearner) sweep(now time.Time) []modifierTransition {
+	l.now = now.Unix()
 	return l.prune(now, l.endUnseen(now, nil))
 }
 
@@ -578,6 +590,9 @@ func (l *modifierLearner) settle(t *modTrack, now time.Time, out []modifierTrans
 		if m.ZoneWide && t.located >= l.p.Confirm {
 			m.Status = modConfirmed
 			m.version++
+			if l.tracing {
+				l.emit(modTraceConfirmed, m, now.Unix(), 0, modVerdict{}, "")
+			}
 			out = append(out, modifierTransition{At: now, State: modConfirmed, Mod: m.clone()})
 		}
 	case !m.ZoneWide:
@@ -645,6 +660,9 @@ func (l *modifierLearner) open(t *modTrack, now time.Time) *derivationModifier {
 	if t.size == nil {
 		t.venue = make(map[s2.CellID]modVenueCell)
 	}
+	if l.tracing {
+		l.emit(modTraceCandidate, mod, now.Unix(), 0, modVerdict{}, "")
+	}
 	return mod
 }
 
@@ -694,6 +712,9 @@ func (t *modTrack) voidCell(cell s2.CellID) {
 func (l *modifierLearner) end(t *modTrack, at time.Time, reason string) modifierTransition {
 	mod := t.mod
 	mod.Status, mod.End, mod.EndReason = modEnded, at, reason
+	if l.tracing {
+		l.emit(modTraceEnded, mod, at.Unix(), 0, modVerdict{}, reason)
+	}
 	t.mod, t.venue, t.located, t.overflow, t.lost = nil, nil, 0, false, ""
 	if t.size != nil {
 		// The boundary's record and disproofs are relative to the ended
