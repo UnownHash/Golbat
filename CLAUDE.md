@@ -73,6 +73,7 @@ decoder/
   derive_modifiers_size.go — Size-cutoff modifiers in the learner (one per moved cut)
   derive_modifiers_apply.go — Immutable active-modifier index; applies confirmed modifiers to derived values
   derive_modifiers_runtime.go — Opt-in learner worker (`derivation_modifiers` config): channel, zone lookup, transition logging, index publish
+  derive_modifiers_trace.go — The learner's trace (`modTrace`) and its rows in the derivation events log
   derive_modifiers_replay.go — ReplayModifierLog: runs the learner over an events log (tools/modreplay)
   spawnpoint_repair.go — Startup repair of spawnpoints stored at 0,0
   db_timing.go       — timedDbQuery alias for under-lock DB loads

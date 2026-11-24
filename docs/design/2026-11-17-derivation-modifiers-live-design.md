@@ -561,3 +561,30 @@ encounter, the spawns it gave a correct value, a wrong value (the
 encounter showed the base value or another effect) or withheld, by
 dimension; plus the spawns encountered with the effect while it was not
 applied (missed).
+
+**Notes after the final review.**
+- A `state` row describes the modifier as of the end of the previous bucket
+  (it is written when the sweep first sees the new bucket), not of its own
+  `ts`.
+- A what-if replay sees only the sightings the live learner asked for (the
+  save path sends a sighting only for a scope with an active zone-wide
+  modifier). A modifier the live run lacked, such as one a different
+  threshold would have confirmed, gets no sightings in the replay and can
+  end unseen early.
+- The live learner is in memory and starts empty on every start, and every
+  start writes a `start` row. Replay treats each `start` row as a reset (a
+  fresh learner with that row's thresholds from its time; rows before the
+  first start row are fed only when the log has none), and verify ends every
+  modifier not yet ended with reason `restart` at that time. Sighting rows
+  carry `event_ts`, the server time the learner was given (the row's `ts` is
+  the map time, clamped into the bucket); replay orders and feeds sightings by
+  it.
+- Verify judges a first encounter against the learner as of the record's
+  `first_seen`: the published values were settled at first derivation and are
+  not corrected afterwards.
+- The events writer writes its own drops as a `dropped` row at bucket flush
+  when any is pending: `events_dropped` (its queue was full),
+  `lines_dropped` (lost to a file outage), `trace_dropped` (learner trace
+  rows its queue dropped, or submitted after shutdown). The runtime's
+  `dropped` field remains the learner's own input queue. Replay and verify
+  report either kind as incomplete (`learner dropped`, `events log dropped`).

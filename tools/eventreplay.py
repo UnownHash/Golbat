@@ -1180,7 +1180,10 @@ def verify(records: Iterator[dict]) -> VerifyReport:
     A first-encounter row is attributed to a modifier when its species
     scope and zone match and its time falls after the modifier's candidate
     window start and before it ended. State is read as of the row's
-    event_ts (transitions strictly earlier). Applied = confirmed,
+    event_ts (transitions strictly earlier); a first encounter is judged at
+    its first_seen (the published values were settled then; 0 falls back to
+    event_ts). A `start` row is a learner restart: modifiers not yet ended
+    are ended with reason "restart" at its time. Applied = confirmed,
     zone-wide, not paused, cell not excluded: published = observed and
     != base is correct, published != observed wrong, published absent
     withheld. A row showing the effect while not applied is missed, except
@@ -1188,22 +1191,42 @@ def verify(records: Iterator[dict]) -> VerifyReport:
     (the pause is what withholds)."""
     rep = VerifyReport()
     trans, rows = [], []  # (event_ts, seq, rec)
-    dropped = 0
+    dropped = ev_dropped = lines_dropped = trace_dropped = 0
     seen_modifier = seen_check = False
     window_s = Params().window
+    start_params = None  # the first start row's params
+    active: dict = {}    # id -> a row of it, for modifiers not yet ended
     for seq, rec in enumerate(records):
         t = _ev_ts(rec)
         if rec["kind"] == "modifier":
             seen_modifier = True
             ev = rec.get("event")
             if ev == "start":
+                if start_params is None:
+                    start_params = rec.get("params") or {}
                 w = (rec.get("params") or {}).get("window_s")
                 if w:
                     window_s = w
+                # The live learner is in memory: a start row is a restart,
+                # and every modifier it had is gone.
+                for mid, r0 in active.items():
+                    syn = {k: r0[k] for k in ("type", "scope", "effect",
+                                              "zone") if k in r0}
+                    syn.update(kind="modifier", id=mid, event="ended",
+                               reason="restart", ts=t, event_ts=t)
+                    trans.append((t, seq, syn))
+                active.clear()
             elif ev == "dropped":
                 dropped += rec.get("dropped", 0) or 0
+                ev_dropped += rec.get("events_dropped", 0) or 0
+                lines_dropped += rec.get("lines_dropped", 0) or 0
+                trace_dropped += rec.get("trace_dropped", 0) or 0
             elif ev and rec.get("id"):
                 trans.append((t, seq, rec))
+                if ev in ("candidate", "confirmed"):
+                    active[rec["id"]] = rec
+                elif ev == "ended":
+                    active.pop(rec["id"], None)
         else:
             if rec["kind"] == "check":
                 seen_check = True
@@ -1212,8 +1235,20 @@ def verify(records: Iterator[dict]) -> VerifyReport:
     if not seen_modifier:
         rep.incomplete.append("no learner trace (modifier rows) in the log")
     if dropped:
-        rep.incomplete.append(f"trace has dropped rows ({dropped} rows lost)")
-    if not seen_check:
+        rep.incomplete.append(
+            f"learner dropped {dropped} input events (its queue was full)")
+    if ev_dropped or lines_dropped or trace_dropped:
+        rep.incomplete.append(
+            f"events log dropped: {ev_dropped} events (queue full), "
+            f"{lines_dropped} lines (file outage), {trace_dropped} learner "
+            f"trace rows (queue full)")
+    if start_params is not None:
+        # The start row records the log mode, as the Go replay reads it.
+        if start_params.get("checks") != "all":
+            rep.incomplete.append(
+                "checks=deviations: the log was written without checks=all, "
+                "so agreeing first encounters are missing")
+    elif not seen_check:
         rep.incomplete.append(
             "no check rows: the log was written without checks=all, so "
             "agreeing first encounters are missing")
@@ -1290,6 +1325,11 @@ def verify(records: Iterator[dict]) -> VerifyReport:
 
     # Classify first encounters against each modifier's state as of the row.
     states = {mid: _ModState() for mid in rep.modifiers}
+    # Published values were settled at the spawn's first derivation (no
+    # retroactive correction), so a first encounter is judged against the
+    # learner as of the record's first_seen (0: its own time).
+    rows = [(min(t, rec.get("first_seen") or t), seq, rec)
+            for t, seq, rec in rows]
     trans.sort(key=lambda x: (x[0], x[1]))
     rows.sort(key=lambda x: (x[0], x[1]))
     i = 0

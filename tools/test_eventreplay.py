@@ -1179,19 +1179,78 @@ class VerifyTest(unittest.TestCase):
         recs = [lvl5(T0, pub(level=20)), mrow(T0 + 10, "candidate"),
                 mrow(T0 + 20, "zone_wide_on"), mrow(T0 + 100, "confirmed"),
                 lvl5(T0 + 400, pub(level=25)),
+                # a first-episode deviation, inside the second candidate's
+                # 1800 s window but before the first episode ended
+                lvl5(T0 + 450, pub(level=25)),
                 mrow(T0 + 500, "ended", reason="unseen"),
                 # second episode, a later id for the same effect
-                lvl5(T0 + 5000, pub(level=20)),
-                mrow(T0 + 5100, "candidate", mid="m2"),
-                mrow(T0 + 5200, "confirmed", mid="m2"),
-                lvl5(T0 + 5300, pub(level=25)),
-                mrow(T0 + 5400, "ended", mid="m2", reason="unseen")]
+                lvl5(T0 + 600, pub(level=20)),
+                mrow(T0 + 900, "candidate", mid="m2"),
+                mrow(T0 + 1000, "confirmed", mid="m2"),
+                lvl5(T0 + 1200, pub(level=25)),
+                mrow(T0 + 1300, "ended", mid="m2", reason="unseen")]
         # an out-of-order later row must not matter for min/max
-        recs.insert(0, lvl5(T0 + 5350, pub(level=25)))
+        recs.insert(0, lvl5(T0 + 1250, pub(level=25)))
         rep = self.rep(recs)
         m1, m2 = rep.modifiers["m1"], rep.modifiers["m2"]
-        self.assertEqual((m1.confirm_delay_s, m1.end_delay_s), (100, 100))
-        self.assertEqual((m2.confirm_delay_s, m2.end_delay_s), (200, 50))
+        self.assertEqual((m1.confirm_delay_s, m1.end_delay_s), (100, 50))
+        # the second episode's hits start after the first ended (T0 + 600)
+        self.assertEqual((m2.confirm_delay_s, m2.end_delay_s), (400, 50))
+
+    def test_verify_restart_ends_modifiers(self):
+        start = {"kind": "modifier", "ts": T0 + 1000, "event_ts": T0 + 1000,
+                 "event": "start", "params": {"checks": "all"}}
+        first = dict(start, ts=T0 - 10, event_ts=T0 - 10)
+        recs = [first] + confirmed_trace() + [
+            lvl5(T0 + 200, pub(level=25)),
+            start,  # restart: the learner begins empty
+            lvl5(T0 + 1100, pub(level=25))]
+        m = self.rep(recs).modifiers["m1"]
+        self.assertEqual([e["event"] for e in m.timeline][-1], "ended")
+        self.assertEqual(m.timeline[-1]["reason"], "restart")
+        self.assertEqual(m.timeline[-1]["time"], T0 + 1000)
+        d = m.dimensions["level"]
+        self.assertEqual((d["correct"], d["missed"]), (1, 1))
+        # an already-ended modifier is not ended again
+        recs = [first] + confirmed_trace() + [
+            mrow(T0 + 500, "ended", reason="unseen"), start]
+        m = self.rep(recs).modifiers["m1"]
+        self.assertEqual([e["event"] for e in m.timeline].count("ended"), 1)
+
+    def test_verify_judges_at_first_seen(self):
+        # Seen before the confirm (so published base), encountered after it:
+        # the published value was settled before the modifier applied.
+        recs = confirmed_trace() + [
+            dict(lvl5(T0 + 300, pub(level=20)), first_seen=T0 + 50),
+            lvl5(T0 + 310, pub(level=25)),                # first_seen = 0
+            dict(lvl5(T0 + 320, pub(level=25)), first_seen=T0 + 200)]
+        d = self.rep(recs).modifiers["m1"].dimensions["level"]
+        self.assertEqual((d["missed"], d["wrong"], d["correct"]), (1, 0, 2))
+
+    def test_verify_mode_from_start_row(self):
+        def start(checks):
+            return {"kind": "modifier", "ts": T0 - 1, "event_ts": T0 - 1,
+                    "event": "start", "params": {"checks": checks}}
+        recs = confirmed_trace()
+        rep = self.rep([start("all")] + recs)
+        self.assertEqual(rep.incomplete, [])  # no check rows, but mode all
+        rep = self.rep([start("deviations")] + recs
+                       + [chk(T0 + 200, pub(level=20), obs_level=20,
+                              der_level=20)])
+        self.assertTrue(any("checks=deviations" in r for r in rep.incomplete))
+
+    def test_verify_writer_drops_reported(self):
+        recs = confirmed_trace() + [
+            mrow(T0 + 500, "dropped", dropped=0, events_dropped=4,
+                 lines_dropped=2, trace_dropped=1),
+            mrow(T0 + 600, "dropped", dropped=3)]
+        inc = self.rep(recs).incomplete
+        self.assertTrue(any(r.startswith("learner dropped 3 input events")
+                            for r in inc), inc)
+        self.assertTrue(any(r.startswith("events log dropped: 4 events")
+                            and "2 lines" in r and "1 learner trace rows" in r
+                            for r in inc), inc)
+        self.assertFalse(any("rows lost" in r for r in inc))
 
     def test_verify_cli_json(self):
         with tempfile.TemporaryDirectory() as d:
