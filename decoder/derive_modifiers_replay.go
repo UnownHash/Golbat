@@ -69,12 +69,20 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 	var params *deriveEventsModParams
 	var maxTs, lastEnded int64
 	haveCheck, dropped := false, false
+	var truncated []string
 	for _, f := range files {
 		rows, err := readReplayFile(f)
 		if err != nil {
 			return nil, err
 		}
-		for _, line := range rows {
+		for i, line := range rows {
+			if !json.Valid(line) {
+				if i == len(rows)-1 {
+					truncated = append(truncated, "truncated line in "+filepath.Base(f))
+					break
+				}
+				return nil, fmt.Errorf("%s: line %d: malformed JSON", f, i+1)
+			}
 			var head struct {
 				Kind string `json:"kind"`
 			}
@@ -138,12 +146,17 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 	if params == nil {
 		res.Incomplete = append(res.Incomplete, "no start row")
 	}
-	if !haveCheck {
+	checks := ""
+	if params != nil {
+		checks = params.Checks
+	}
+	if (params == nil && !haveCheck) || (params != nil && checks != "all") {
 		res.Incomplete = append(res.Incomplete, "checks=deviations: agreements missing")
 	}
 	if dropped {
 		res.Incomplete = append(res.Incomplete, "learner dropped")
 	}
+	res.Incomplete = append(res.Incomplete, truncated...)
 
 	p := defaultModifierParams()
 	if params != nil {
@@ -166,7 +179,7 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 	r := &modReplay{l: newModifierLearner(p), res: res, cells: make(map[s2.CellID]struct{})}
 	r.l.tracing = true
 	if len(inputs) > 0 {
-		r.add(modifierParamsRow(p, inputs[0].unix))
+		r.add(modifierParamsRow(p, checks, inputs[0].unix))
 		r.next = (inputs[0].unix/60 + 1) * 60
 	}
 	for _, in := range inputs {

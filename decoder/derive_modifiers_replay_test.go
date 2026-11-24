@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -48,7 +49,7 @@ func simulateModifierLog(t *testing.T, checks string) string {
 			}
 		}
 	}
-	w.handleTrace(modifierParamsRow(rt.learner.p, modT0.Unix()))
+	w.handleTrace(modifierParamsRow(rt.learner.p, checks, modT0.Unix()))
 
 	var cells []int64
 	for _, c := range modWideCells(12) {
@@ -139,7 +140,11 @@ func TestModReplayWhatIf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if now, ok := replayEventTs(t, res.Rows, "confirmed"); ok && now <= was {
+	now, ok := replayEventTs(t, res.Rows, "confirmed")
+	if !ok {
+		t.Fatal("no confirmed row with confirm 14")
+	}
+	if now <= was {
 		t.Fatalf("confirmed at %d with confirm 14, want after %d", now, was)
 	}
 }
@@ -149,6 +154,13 @@ func TestModReplayWarnsIncomplete(t *testing.T) {
 	dir := t.TempDir()
 	w := newTestDeriveEventsWriter(t, dir, clock)
 	w.handle(deviatingEventCheck(modT0))
+	// A check row written for a published difference does not make a
+	// deviations-mode log complete.
+	pub := agreeingEventCheck(modT0.Add(time.Second))
+	pub.Published = publishedLikeBase(pub)
+	pub.Published.Level += 5
+	w.handle(pub)
+	w.handleTrace(modifierParamsRow(defaultModifierParams(), "deviations", modT0.Unix()))
 	w.handleTrace(&deriveEventsModifierRow{Kind: "modifier", Ts: modT0.Unix(), Event: "dropped", Dropped: 3})
 	if err := w.close(); err != nil {
 		t.Fatal(err)
@@ -157,7 +169,7 @@ func TestModReplayWarnsIncomplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"checks=deviations: agreements missing", "learner dropped", "no start row"} {
+	for _, want := range []string{"checks=deviations: agreements missing", "learner dropped"} {
 		if !slices.Contains(res.Incomplete, want) {
 			t.Errorf("incomplete %v lacks %q", res.Incomplete, want)
 		}
@@ -181,5 +193,32 @@ func TestModReplayEventFromRow(t *testing.T) {
 	}
 	if got, want := modifierEventFromRow(&row), newModifierEvent(ev); got != want {
 		t.Fatalf("event from row %+v, want %+v", got, want)
+	}
+}
+
+func TestModReplayTruncatedLastLine(t *testing.T) {
+	dir := simulateModifierLog(t, "all")
+	f := replayFiles(t, dir)[0]
+	data, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := filepath.Join(dir, "a-truncated.jsonl")
+	if err := os.WriteFile(ok, append(data, []byte(`{"kind":"check","ts":1,"event_ts`)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ReplayModifierLog([]string{ok}, ModifierReplayOptions{}, false)
+	if err != nil {
+		t.Fatalf("truncated last line aborted the replay: %v", err)
+	}
+	if !slices.Contains(res.Incomplete, "truncated line in a-truncated.jsonl") {
+		t.Fatalf("incomplete %v lacks the truncation reason", res.Incomplete)
+	}
+	bad := filepath.Join(dir, "b-bad.jsonl")
+	if err := os.WriteFile(bad, []byte("{not json\n"+string(data)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReplayModifierLog([]string{bad}, ModifierReplayOptions{}, false); err == nil {
+		t.Fatal("a malformed line before the last did not fail the replay")
 	}
 }

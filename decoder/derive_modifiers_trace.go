@@ -178,6 +178,8 @@ type deriveEventsModParams struct {
 	Confirm int   `json:"confirm"`
 	WindowS int64 `json:"window_s"`
 	UnseenS int64 `json:"unseen_s"`
+	// Checks is the events log mode ("deviations" or "all"); absent in older logs.
+	Checks string `json:"checks,omitempty"`
 }
 
 // newModifierRow builds the row for tr under event name event. The learner's
@@ -218,9 +220,10 @@ func newModifierRow(event string, tr modTrace) *deriveEventsModifierRow {
 	return row
 }
 
-// modifierParamsRow is the start row: the learner's thresholds.
-func modifierParamsRow(p modifierParams, unix int64) *deriveEventsModifierRow {
+// modifierParamsRow is the start row: the learner's thresholds and the
+// events log mode (checks).
+func modifierParamsRow(p modifierParams, checks string, unix int64) *deriveEventsModifierRow {
 	return &deriveEventsModifierRow{Kind: "modifier", Ts: unix, Event: "start",
 		Params: &deriveEventsModParams{Start: p.Start, Confirm: p.Confirm,
-			WindowS: int64(p.Window / time.Second), UnseenS: int64(p.Unseen / time.Second)}}
+			WindowS: int64(p.Window / time.Second), UnseenS: int64(p.Unseen / time.Second), Checks: checks}}
 }

@@ -302,7 +302,7 @@ func (r *modifierRuntime) setTrace(w *deriveEventsWriter) {
 func (r *modifierRuntime) start() {
 	if r.writer != nil {
 		now := r.clock()
-		r.writer.submitTrace(modifierParamsRow(r.learner.p, now.Unix()))
+		r.writer.submitTrace(modifierParamsRow(r.learner.p, r.writer.checks, now.Unix()))
 		r.lastBucket = now.UTC().Truncate(r.writer.bucket)
 	}
 	r.done = make(chan struct{})
