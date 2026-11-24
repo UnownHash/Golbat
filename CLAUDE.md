@@ -73,6 +73,7 @@ decoder/
   derive_modifiers_size.go — Size-cutoff modifiers in the learner (one per moved cut)
   derive_modifiers_apply.go — Immutable active-modifier index; applies confirmed modifiers to derived values
   derive_modifiers_runtime.go — Opt-in learner worker (`derivation_modifiers` config): channel, zone lookup, transition logging, index publish
+  derive_modifiers_replay.go — ReplayModifierLog: runs the learner over an events log (tools/modreplay)
   spawnpoint_repair.go — Startup repair of spawnpoints stored at 0,0
   db_timing.go       — timedDbQuery alias for under-lock DB loads
   tracked_mutex.go   — Lock contention instrumentation
@@ -99,7 +100,8 @@ encounter_cache/     — Short-lived cache of encounter stats by encounter id
 external/            — Pyroscope integration
 tz/                  — Timezone lookup from coordinates
 sql/                 — Numbered golang-migrate migrations, applied at startup
-tools/               — Offline helpers (derivecheck.py summarizes [DERIVE] logs;
+tools/               — Offline helpers (derivecheck.py summarizes [DERIVE] logs; modreplay/ runs the
+                       real modifier learner over an events log (what-if thresholds, --compare);
                        eventreplay.py replays the derivation events log, proposing event modifiers)
 util/                — Small shared helpers (DropReporter, etc.)
 docs/design/         — Design records (see Docs)
