@@ -266,3 +266,30 @@ func TestTraceQueueFullDrops(t *testing.T) {
 		t.Fatalf("dropped %d, want %d", got, 5000-deriveEventsTraceQueueSize)
 	}
 }
+
+// A trace row older than the open bucket keeps the learner's time in
+// event_ts; ts is the bucket start.
+func TestTraceEventTsKeepsLearnerTime(t *testing.T) {
+	dir := t.TempDir()
+	clock := &testClock{t: modT0.Add(2 * time.Hour)}
+	w := newTestDeriveEventsWriter(t, dir, clock)
+	l := tracingLearner()
+	confirmPin(t, l, modZone, modT0, modWideCells(10)...)
+	last := l.active()[0].LastSeen
+	l.takeTrace()
+	// Open the writer's bucket two hours later, then end the modifier unseen.
+	w.handle(agreeingEventCheck(clock.t))
+	l.sweep(last.Add(time.Hour + time.Minute))
+	trs := l.takeTrace()
+	ended := trs[len(trs)-1]
+	if ended.Kind != modTraceEnded || ended.Lost != "unseen" {
+		t.Fatalf("trace %v, want an unseen end", traceKinds(trs))
+	}
+	w.handleTrace(newModifierRow("ended", ended))
+	rows := readTraceRows(t, dir, w)
+	row := rows[len(rows)-1]
+	bucket := clock.t.Truncate(15 * time.Minute).Unix()
+	if row["event_ts"] != float64(last.Unix()) || row["ts"] != float64(bucket) || row["bucket_start"] != float64(bucket) {
+		t.Fatalf("row %v: want event_ts %d, ts and bucket_start %d", row, last.Unix(), bucket)
+	}
+}

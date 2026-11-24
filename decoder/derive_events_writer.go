@@ -458,6 +458,7 @@ func (w *deriveEventsWriter) enterBucket(at time.Time) {
 // at the clock like a check, with its bucket fields and an ordering ts
 // clamped into the bucket.
 func (w *deriveEventsWriter) handleTrace(row *deriveEventsModifierRow) {
+	row.EventTs = row.Ts
 	at := time.Unix(row.Ts, 0)
 	if now := w.now(); at.After(now) {
 		at = now

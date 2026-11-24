@@ -123,8 +123,11 @@ func modTraceSpanKm(cells []s2.CellID) float64 {
 // the bucket. Rows carry no account, spawn or encounter id; cells are
 // level-14 tokens.
 type deriveEventsModifierRow struct {
-	Kind        string                `json:"kind"`
-	Ts          int64                 `json:"ts"`
+	Kind string `json:"kind"`
+	Ts   int64  `json:"ts"`
+	// EventTs is the learner's own time for the decision, unclamped (Ts is
+	// clamped into the bucket for ordering; set by the writer).
+	EventTs     int64                 `json:"event_ts"`
 	BucketS     int64                 `json:"bucket_s"`
 	BucketStart int64                 `json:"bucket_start"`
 	Event       string                `json:"event"`
