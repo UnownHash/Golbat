@@ -1137,6 +1137,62 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(m.dimensions["quick"]["correct"], 1)
         self.assertEqual(m.dimensions["quick"]["missed"], 0)
 
+    def typed(self, typ, effect, rows):
+        return [dict(r, type=typ, effect=effect) for r in rows]
+
+    def test_verify_unexplained(self):
+        eff = {"type": "unexplained"}
+        tr = self.typed("unexplained", eff, confirmed_trace())
+        recs = tr + [
+            chk(T0 + 200, pub(ivs=False), ivs="disagree"),   # correct
+            chk(T0 + 210, pub(ivs=True), ivs="disagree"),    # wrong
+            chk(T0 + 220, pub(ivs=False)),                   # withheld
+            chk(T0 + 230, pub(ivs=True)),                    # not counted
+        ]
+        d = self.rep(recs).modifiers["m1"].dimensions["ivs"]
+        self.assertEqual(d, {"correct": 1, "wrong": 1, "withheld": 1,
+                             "missed": 0})
+
+    def test_verify_size_cutoffs(self):
+        eff = {"type": "size_cutoffs", "boundaries": {"3/4": [0.9, 0.95]}}
+        tr = self.typed("size_cutoffs", eff, confirmed_trace())
+        recs = tr + [
+            chk(T0 + 200, pub(size=4), size="disagree", obs_size=4,
+                der_size=3),
+            chk(T0 + 210, pub(size=3), size="disagree", obs_size=4,
+                der_size=3),
+        ]
+        d = self.rep(recs).modifiers["m1"].dimensions["size"]
+        self.assertEqual((d["correct"], d["wrong"]), (1, 1))
+
+    def test_verify_ended_stops_attribution(self):
+        recs = confirmed_trace() + [
+            mrow(T0 + 500, "ended", reason="agreement"),
+            lvl5(T0 + 600, pub(level=25)),
+            chk(T0 + 610, pub(level=25), obs_level=20, der_level=20),
+        ]
+        d = self.rep(recs).modifiers["m1"].dimensions["level"]
+        self.assertEqual(d, {"correct": 0, "wrong": 0, "withheld": 0,
+                             "missed": 1})
+
+    def test_verify_second_episode_delays(self):
+        recs = [lvl5(T0, pub(level=20)), mrow(T0 + 10, "candidate"),
+                mrow(T0 + 20, "zone_wide_on"), mrow(T0 + 100, "confirmed"),
+                lvl5(T0 + 400, pub(level=25)),
+                mrow(T0 + 500, "ended", reason="unseen"),
+                # second episode, a later id for the same effect
+                lvl5(T0 + 5000, pub(level=20)),
+                mrow(T0 + 5100, "candidate", mid="m2"),
+                mrow(T0 + 5200, "confirmed", mid="m2"),
+                lvl5(T0 + 5300, pub(level=25)),
+                mrow(T0 + 5400, "ended", mid="m2", reason="unseen")]
+        # an out-of-order later row must not matter for min/max
+        recs.insert(0, lvl5(T0 + 5350, pub(level=25)))
+        rep = self.rep(recs)
+        m1, m2 = rep.modifiers["m1"], rep.modifiers["m2"]
+        self.assertEqual((m1.confirm_delay_s, m1.end_delay_s), (100, 100))
+        self.assertEqual((m2.confirm_delay_s, m2.end_delay_s), (200, 50))
+
     def test_verify_cli_json(self):
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "e.jsonl")

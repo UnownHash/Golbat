@@ -1244,34 +1244,49 @@ def verify(records: Iterator[dict]) -> VerifyReport:
     for m in rep.modifiers.values():
         m.dimensions = {_effect_dim(m.effect): dict.fromkeys(OUTCOMES, 0)}
 
+    for m in rep.modifiers.values():
+        m._low = None
+
     def matches(m, rec):
         return _in_scope(m.scope, rec) and rec.get("zone", "") == m.zone
 
-    def event_time(m, ev):
-        for e in m.timeline:
-            if e["event"] == ev:
-                return e["time"]
-        return None
+    def same_effect(a, b):
+        return (a.scope == b.scope and a.zone == b.zone
+                and a.effect == b.effect)
 
+    # Episodes: a candidate row opens one, an ended row closes it.
+    episodes = []  # (modifier, candidate_t, confirmed_t, ended_t)
     for m in rep.modifiers.values():
-        low = first_cand.get(m.id)
-        low = None if low is None else low - window_s
-        conf, end = event_time(m, "confirmed"), event_time(m, "ended")
-        if conf is not None and low is not None:
-            for t, _, rec in rows:
-                if (rec["kind"] == "deviation" and low <= t <= conf
-                        and matches(m, rec) and _shows_effect(m.effect, rec)):
-                    m.confirm_delay_s = conf - t
-                    break
+        cur = None
+        for e in m.timeline:
+            if e["event"] == "candidate":
+                cur = [m, e["time"], None, None]
+                episodes.append(cur)
+            elif cur is not None and e["event"] == "confirmed" \
+                    and cur[2] is None:
+                cur[2] = e["time"]
+            elif cur is not None and e["event"] == "ended":
+                cur[3] = e["time"]
+                cur = None
+    for m, cand, conf, end in episodes:
+        # Bounded to this episode: not before the candidate window, nor
+        # before an earlier episode of the same effect ended.
+        low = cand - window_s
+        for m2, c2, _, e2 in episodes:
+            if e2 is not None and same_effect(m, m2) and e2 <= cand \
+                    and (m2 is not m or c2 < cand):
+                low = max(low, e2 + 1)
+        hits = [t for t, _, rec in rows
+                if rec["kind"] == "deviation" and low <= t
+                and matches(m, rec) and _shows_effect(m.effect, rec)]
+        if conf is not None:
+            ok = [t for t in hits if t <= conf]
+            m.confirm_delay_s = conf - min(ok) if ok else None
         if end is not None:
-            last = None
-            for t, _, rec in rows:
-                if (rec["kind"] == "deviation" and t <= end
-                        and matches(m, rec) and _shows_effect(m.effect, rec)):
-                    last = t if last is None else max(last, t)
-            if last is not None:
-                m.end_delay_s = end - last
-        m._low = low
+            ok = [t for t in hits if t <= end]
+            m.end_delay_s = end - max(ok) if ok else None
+        if m._low is None:
+            m._low = low
 
     # Classify first encounters against each modifier's state as of the row.
     states = {mid: _ModState() for mid in rep.modifiers}
@@ -1286,8 +1301,16 @@ def verify(records: Iterator[dict]) -> VerifyReport:
             continue
         for mid, m in rep.modifiers.items():
             st = states[mid]
-            if (m._low is None or t < m._low or st.status == "ended"
-                    or not matches(m, rec)):
+            if m._low is None or t < m._low or not matches(m, rec):
+                continue
+            if st.status == "ended":
+                # Past the end: nothing applies; an effect shown is missed
+                # unless another modifier of it is active.
+                if _shows_effect(m.effect, rec) and not any(
+                        states[o.id].status in ("candidate", "confirmed")
+                        for o in rep.modifiers.values()
+                        if o is not m and same_effect(m, o)):
+                    m.dimensions[_effect_dim(m.effect)]["missed"] += 1
                 continue
             dim = _effect_dim(m.effect)
             c = m.dimensions[dim]
@@ -1298,11 +1321,14 @@ def verify(records: Iterator[dict]) -> VerifyReport:
             if covered and not st.paused:
                 if "published" not in rec:
                     continue
-                if pubv == 0 and dim != "ivs":
+                if dim == "ivs":  # unexplained: its intent is to withhold
+                    if shows:
+                        c["wrong" if pubv else "correct"] += 1
+                    elif not pubv:
+                        c["withheld"] += 1
+                elif pubv == 0:
                     if base:
                         c["withheld"] += 1
-                elif dim == "ivs":
-                    c["wrong" if pubv else "withheld"] += 1
                 elif pubv != obs:
                     c["wrong"] += 1
                 elif pubv != base:
