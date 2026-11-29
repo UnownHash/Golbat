@@ -57,6 +57,18 @@ func ReadConfig(configPath string) (configDefinition, error) {
 			MaxAge:            30,
 			Compress:          true,
 		},
+		DerivationEvents: derivationEvents{
+			Dir:           "logs",
+			BucketMinutes: 15,
+			RetainDays:    14,
+			Checks:        "deviations",
+		},
+		DerivationModifiers: derivationModifiers{
+			Start:         3,
+			Confirm:       10,
+			WindowSeconds: 1800,
+			UnseenSeconds: 3600,
+		},
 		Cleanup: cleanup{
 			Pokemon:        true,
 			Quests:         true,
@@ -131,9 +143,19 @@ func ReadConfig(configPath string) (configDefinition, error) {
 		fmt.Println(fmt.Errorf("%w", envLoadingErr))
 	}
 
+	for _, key := range []string{"derivation_modifiers.end", "derivation_modifiers.zone_wide_cells"} {
+		if k.Exists(key) {
+			fmt.Printf("config: %s is no longer used and is ignored; remove it\n", key)
+		}
+	}
+
 	unmarshalError := k.Unmarshal("", &Config)
 	if unmarshalError != nil {
 		return Config, fmt.Errorf("failed to Unmarshal config: %w", unmarshalError)
+	}
+
+	if c := Config.DerivationEvents.Checks; c != "deviations" && c != "all" {
+		return Config, fmt.Errorf("derivation_events.checks must be \"deviations\" or \"all\", got %q", c)
 	}
 
 	// translate webhook areas to array of geo.AreaName struct

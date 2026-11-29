@@ -150,6 +150,14 @@ func savePokemonRecordAsAtTime(ctx context.Context, db db.DbDetails, pokemon *Po
 	if pokemon.FirstSeenTimestamp == 0 {
 		pokemon.FirstSeenTimestamp = uint32(now)
 	}
+	if pokemon.isNewRecord() && pokemon.PokemonId != 0 {
+		learnerUnix, toLearner := submitDerivationModifierSighting(pokemon, now)
+		if derivationEventsWriter != nil {
+			ev := newDeriveEventSighting(pokemon, time.Unix(now, 0))
+			ev.ToLearner, ev.LearnerUnix = toLearner, learnerUnix
+			submitDerivationEvent(ev)
+		}
+	}
 
 	pokemon.SetUpdated(null.IntFrom(now))
 	if pokemon.isNewRecord() || pokemon.oldValues.PokemonId != pokemon.PokemonId || pokemon.oldValues.Cp != pokemon.Cp {
