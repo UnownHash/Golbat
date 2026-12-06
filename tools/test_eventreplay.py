@@ -1252,6 +1252,28 @@ class VerifyTest(unittest.TestCase):
                             for r in inc), inc)
         self.assertFalse(any("rows lost" in r for r in inc))
 
+    def test_print_verify_collapses_cells_and_totals(self):
+        recs = confirmed_trace() + [
+            mrow(T0 + 110, "excluded", cell="a"),
+            mrow(T0 + 120, "excluded", cell="b"),
+            mrow(T0 + 130, "readmitted", cell="a"),
+            mrow(T0 + 140, "paused"),
+            lvl5(T0 + 200, pub(level=25)),
+        ]
+        rep = self.rep(recs)
+        out = io.StringIO()
+        eventreplay.print_verify(rep, out)
+        text = out.getvalue()
+        self.assertIn("excluded 2 cells, readmitted 1", text)
+        self.assertNotIn("cell=a", text)
+        tail = [ln for ln in text.splitlines()
+                if not ln.startswith("incomplete:")][-1]
+        self.assertTrue(tail.startswith(
+            "total: 1 modifiers, 1 confirmations; correct=1 "), text)
+        out = io.StringIO()
+        eventreplay.print_verify(rep, out, cells=True)
+        self.assertIn("excluded cell=a", out.getvalue())
+
     def test_verify_cli_json(self):
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "e.jsonl")

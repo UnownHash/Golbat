@@ -1526,15 +1526,46 @@ def verify_json(rep: VerifyReport) -> dict:
     return {"modifiers": mods, "incomplete": rep.incomplete}
 
 
-def print_verify(rep: VerifyReport, out) -> None:
+def _cell_run_text(run: list) -> str:
+    n_ex = sum(1 for e in run if e["event"] == "excluded")
+    n_re = len(run) - n_ex
+    parts = []
+    if n_ex:
+        parts.append(f"excluded {n_ex} cell{'s' if n_ex != 1 else ''}")
+    if n_re:
+        parts.append(f"readmitted {n_re}")
+    return ", ".join(parts)
+
+
+def print_verify(rep: VerifyReport, out, cells: bool = False) -> None:
+    """The report as text. Each run of cell exclusions and readmissions
+    between other events is one line (all of them with cells). It ends with
+    totals over every modifier, so a lost scrollback still shows them."""
+    totals = dict.fromkeys(OUTCOMES, 0)
+    confirmed = 0
     for mid, m in rep.modifiers.items():
         print(f"{mid}  {m.type} {_scope_text(m.scope) if m.scope else ''} "
               f"{_effect_text(m.effect) if m.effect else ''} "
               f"zone={m.zone or '-'}", file=out)
+        run: list = []
+
+        def flush():
+            if run:
+                print(f"  {_iso(run[0]['time'])} {_cell_run_text(run)} "
+                      f"(to {_iso(run[-1]['time'])})", file=out)
+                run.clear()
+
         for e in m.timeline:
+            if e["event"] == "confirmed":
+                confirmed += 1
+            if not cells and e["event"] in ("excluded", "readmitted"):
+                run.append(e)
+                continue
+            flush()
             extra = "".join(f" {k}={e[k]}" for k in ("reason", "cell")
                             if k in e)
             print(f"  {_iso(e['time'])} {e['event']}{extra}", file=out)
+        flush()
         print(f"  confirm delay: {_delay_text(m.confirm_delay_s)}  "
               f"end delay: {_delay_text(m.end_delay_s)}  "
               f"sightings applied: "
@@ -1543,8 +1574,14 @@ def print_verify(rep: VerifyReport, out) -> None:
         for dim, c in m.dimensions.items():
             print(f"  {dim}: " + " ".join(f"{k}={c[k]}" for k in OUTCOMES),
                   file=out)
+            for k in OUTCOMES:
+                totals[k] += c[k]
     if not rep.modifiers:
         print("no modifiers in the trace", file=out)
+    else:
+        print(f"total: {len(rep.modifiers)} modifiers, {confirmed} "
+              f"confirmations; " + " ".join(f"{k}={totals[k]}"
+                                            for k in OUTCOMES), file=out)
     for r in rep.incomplete:
         print(f"incomplete: {r}", file=out)
 
@@ -1614,13 +1651,15 @@ def _verify_main(argv: list[str]) -> int:
                     "modifier trace and check rows.")
     ap.add_argument("files", nargs="+", metavar="FILE")
     ap.add_argument("--json", action="store_true", help="JSON output")
+    ap.add_argument("--cells", action="store_true",
+                    help="list each cell excluded or readmitted (text output)")
     args = ap.parse_args(argv)
     rep = verify_paths(args.files)
     if args.json:
         json.dump(verify_json(rep), sys.stdout, indent=2)
         print()
     else:
-        print_verify(rep, sys.stdout)
+        print_verify(rep, sys.stdout, args.cells)
     return 0
 
 
