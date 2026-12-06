@@ -97,10 +97,33 @@ type modReplayInput struct {
 	zone string
 }
 
-// modReplayTr is a transition kept for the compare.
+// modReplayTr is a transition kept for the compare. sizes is a pool
+// event's (pool size, inferred size); zero for the others.
 type modReplayTr struct {
 	unix      int64
 	event, id string
+	sizes     [2]int
+}
+
+// newModReplayTr is row's transition for the compare.
+func newModReplayTr(row *deriveEventsModifierRow) modReplayTr {
+	tr := modReplayTr{unix: row.EventTs, event: row.Event, id: row.ID}
+	if row.Type == "stale_pool" {
+		tr.sizes = [2]int{modReplayEffectInt(row.Effect["pool_size"]), modReplayEffectInt(row.Effect["inferred_size"])}
+	}
+	return tr
+}
+
+// modReplayEffectInt is an effect number: an int as built, a float64 as
+// read back from JSON.
+func modReplayEffectInt(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case float64:
+		return int(n)
+	}
+	return 0
 }
 
 // modReplayQueue is a min-heap of inputs by (unix, seq).
@@ -404,7 +427,7 @@ func scanModifierLog(files []string, opt ModifierReplayOptions) (*modReplayScan,
 			if modReplayInRange(m.EventTs, opt) {
 				sc.maxTs = max(sc.maxTs, m.EventTs)
 				if slices.Contains(modReplayCompared, m.Event) {
-					sc.logged = append(sc.logged, modReplayTr{m.EventTs, m.Event, m.ID})
+					sc.logged = append(sc.logged, newModReplayTr(&m))
 				}
 			}
 		})
@@ -475,7 +498,7 @@ func (r *modReplay) add(row *deriveEventsModifierRow) {
 		row.EventTs = row.Ts
 	}
 	if r.compare && slices.Contains(modReplayCompared, row.Event) {
-		r.replayed = append(r.replayed, modReplayTr{row.EventTs, row.Event, row.ID})
+		r.replayed = append(r.replayed, newModReplayTr(row))
 	}
 	r.res.RowCount++
 	if r.err != nil {
@@ -489,21 +512,25 @@ func (r *modReplay) add(row *deriveEventsModifierRow) {
 }
 
 // compareModifierRows matches each replayed transition to an unused logged
-// one with the same id and event within modReplayTolerance of event time. It
+// one with the same id and event (and, for a pool event, the same pool and
+// inferred sizes) within modReplayTolerance of event time. It
 // returns the matches and the replayed and logged transitions left over, in
 // time order.
 func compareModifierRows(replayed, logged []modReplayTr) (compared int, unmatched []ModifierReplayUnmatched) {
 	// Logged transitions by (id, event), in log order.
-	type key struct{ id, event string }
+	type key struct {
+		id, event string
+		sizes     [2]int
+	}
 	byKey := make(map[key][]int)
 	for i, l := range logged {
-		k := key{l.id, l.event}
+		k := key{l.id, l.event, l.sizes}
 		byKey[k] = append(byKey[k], i)
 	}
 	used := make([]bool, len(logged))
 	for _, row := range replayed {
 		best, bestD := -1, int64(math.MaxInt64)
-		for _, i := range byKey[key{row.id, row.event}] {
+		for _, i := range byKey[key{row.id, row.event, row.sizes}] {
 			l := logged[i]
 			if used[i] {
 				continue
@@ -543,7 +570,14 @@ func modifierEventFromRow(d *deriveEventsDeviation) modifierEvent {
 	if d.ObsChargedIdx != nil {
 		cIdx = *d.ObsChargedIdx
 	}
+	// A row from before pool_form was logged keys its pools on its form, as
+	// the learner then did.
+	poolForm := int16(d.Form)
+	if d.PoolForm != nil {
+		poolForm = *d.PoolForm
+	}
 	return modifierEvent{
+		PoolForm:  poolForm,
 		QuickRoll: d.QuickRoll, ChargedRoll: d.ChargedRoll,
 		QuickPool: uint8(min(d.QuickPool, math.MaxUint8)), ChargedPool: uint8(min(d.ChargedPool, math.MaxUint8)),
 		ObsQuickIdx: qIdx, ObsChargedIdx: cIdx,
@@ -613,7 +647,7 @@ func (p *modReplayPools) fill(d *deriveEventsDeviation) {
 // setRowPools sets d's pool data from mf when mf's pools reproduce d's
 // logged derived moves under md's rolls, and reports whether they did.
 func setRowPools(d *deriveEventsDeviation, mf MasterFileData, md encounter.MoveDraw) bool {
-	quick, charged, ok := movePoolsFor(mf, int16(d.PokemonID), int16(d.Form))
+	quick, charged, poolForm, ok := movePoolsFor(mf, int16(d.PokemonID), int16(d.Form))
 	fits := func(pool []int, roll, move int32) bool {
 		return move == 0 || pool[encounter.IndexFor(roll, int32(len(pool)))] == int(move)
 	}
@@ -622,6 +656,7 @@ func setRowPools(d *deriveEventsDeviation, mf MasterFileData, md encounter.MoveD
 	}
 	d.QuickRoll, d.ChargedRoll = md.QuickRoll, md.ChargedRoll
 	d.QuickPool, d.ChargedPool = len(quick), len(charged)
+	d.PoolForm = &poolForm
 	d.ObsQuickIdx, d.ObsChargedIdx = nil, nil
 	if i := modPoolIndex(quick, d.ObservedMove1); i != modIdxNone {
 		d.ObsQuickIdx = &i

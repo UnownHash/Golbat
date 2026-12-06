@@ -23,7 +23,7 @@ type ApiDerivationModifiers struct {
 // ApiStalePool is one stale move pool.
 type ApiStalePool struct {
 	PokemonID    int32                `json:"pokemon_id"`
-	Form         int32                `json:"form"`
+	Form         int32                `json:"form" doc:"The pool's form: the form whose masterfile entry supplies the pool, 0 for the species' own pool (every form without moves of its own shares it)"`
 	Slot         string               `json:"slot" doc:"quick or charged"`
 	PoolSize     int                  `json:"pool_size" doc:"Golbat's masterfile pool size"`
 	InferredSize int                  `json:"inferred_size" doc:"The pool size the encounters fit"`
@@ -141,13 +141,33 @@ func apiModifierEffect(m *derivationModifier) map[string]any {
 	return e
 }
 
+// stalePoolCurrent reports whether mf still resolves s's pool at the stale
+// size: after a reload that changed it the derive path no longer withholds
+// the slot (staleMovePool), so neither does the list, before the learner's
+// next input clears it.
+func stalePoolCurrent(mf MasterFileData, s modPoolSnapshot) bool {
+	if !mf.Initialized {
+		return false
+	}
+	quick, charged, _, ok := movePoolsFor(mf, int16(s.PokemonID), int16(s.Form))
+	pool := quick
+	if s.Slot == modSlotCharged {
+		pool = charged
+	}
+	return ok && len(pool) == int(s.N)
+}
+
 // GetApiDerivationModifiers lists the active modifiers as of now. With the
 // learner off it returns an empty list.
 func GetApiDerivationModifiers(now time.Time) *ApiDerivationModifiers {
 	out := &ApiDerivationModifiers{Version: 1, GeneratedAt: now.UTC().Format(apiModifierTimeFormat),
 		Modifiers: []ApiDerivationModifier{}, StalePools: []ApiStalePool{}}
 	if sp := derivationStalePools.Load(); sp != nil {
+		mf := getMasterFileData()
 		for _, s := range *sp {
+			if !stalePoolCurrent(mf, s) {
+				continue
+			}
 			out.StalePools = append(out.StalePools, ApiStalePool{PokemonID: s.PokemonID, Form: s.Form, Slot: s.Slot,
 				PoolSize: int(s.N), InferredSize: int(s.M), Since: time.Unix(s.Since, 0).UTC().Format(apiModifierTimeFormat),
 				Evidence: ApiStalePoolEvidence{InPool: s.InPool, OutOfPoolCells: s.OutCells}})

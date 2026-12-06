@@ -25,7 +25,7 @@ import (
 var derivationModifierIndex atomic.Pointer[modifierIndex]
 
 // staleMovePoolIndex holds the stale move pools (design 2026-11-17 §13) as
-// (species, form, slot) -> the pool size N Golbat's masterfile had when the
+// (species, pool identity, slot) -> the pool size N Golbat's masterfile had when the
 // pool turned stale; nil = none. Immutable once stored.
 var staleMovePoolIndex atomic.Pointer[map[modPoolKey]uint8]
 
@@ -49,12 +49,12 @@ func storeStalePools(stale []modPoolSnapshot) {
 // staleMovePool reports whether the slot's pool is stale at poolSize moves:
 // a masterfile reload that changed the size ends it at once. No allocation;
 // one atomic load with the learner off.
-func staleMovePool(pokemonID, form int32, slot string, poolSize int) bool {
+func staleMovePool(pokemonID, poolForm int32, slot string, poolSize int) bool {
 	idx := staleMovePoolIndex.Load()
 	if idx == nil {
 		return false
 	}
-	n, ok := (*idx)[modPoolKey{PokemonID: pokemonID, Form: form, Slot: slot}]
+	n, ok := (*idx)[modPoolKey{PokemonID: pokemonID, Form: poolForm, Slot: slot}]
 	return ok && int(n) == poolSize
 }
 

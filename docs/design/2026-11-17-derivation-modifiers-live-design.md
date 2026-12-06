@@ -653,21 +653,29 @@ them. The test therefore uses the encounters with an in-pool move (by their
 index in Golbat's pool, which appending leaves unchanged) and asks which
 size explains them.
 
-**Rule.** Per species, form and slot, in the learner (one goroutine, inputs
-are the first encounters it already receives), not per zone: a masterfile is
-the same everywhere.
+**Rule.** Per species, pool identity and slot, in the learner (one
+goroutine, inputs are the first encounters it already receives), not per
+zone: a masterfile is the same everywhere. The pool identity is the form
+whose masterfile entry supplied the slot's pool, else 0 (the species' own
+pool), so forms that share a pool share one track and one flag: Minior's
+evidence arrives under the Meteor form while a sighting derives under its
+core colour, and both draw from the species' pool. Checks carry it as
+`pool_form`; trace rows, the API and verify name the pool by it.
 - **Evidence track.** Opened by the first out-of-pool observed move for the
   slot; from then on it keeps the out-of-pool encounters' cells (up to 3
   distinct) and a ring of the last 16 in-pool encounters as (roll, index).
   In-pool encounters from before the track opened are never in the ring, so
   a pre-update history cannot outvote the new size. An encounter whose
-  observed move is the move of a confirmed move pin for this species, form
-  and slot (any zone) is left out: the pin explains it.
+  observed move is the move of a confirmed move pin for this species, pool
+  and slot (any zone, strong or not) is kept apart: in-pool it is dropped
+  (the pin explains it); out of the pool it goes to a third ring, the pinned
+  ring (last 16, as (roll, move)), and its cell counts towards the 3.
 - **Stale.** At least 3 distinct cells with an out-of-pool move, at least 8
   ring entries, and some M in N+1..N+4 with `nextInt(M) = index` for every
   entry and `nextInt(M) >= N` for every roll in a second ring of the last 16
-  out-of-pool encounters (kept from the track's opening, with the same
-  confirmed-pin exclusion: an appended move lands past the old pool); and
+  out-of-pool encounters (kept from the track's opening, pinned ones aside:
+  an appended move lands past the old pool), each index past N holding one
+  move across that ring (two different moves at one index rule M out); and
   either N >= 2 with `nextInt(N) = index` for at most half of the in-pool
   entries, or that out-of-pool ring full (16 rolls). The full ring stands in
   for the half rule where the half rule cannot hold: a 1-move pool's
@@ -677,27 +685,53 @@ the same everywhere.
   pinned rolls are random, from flagging on a few lucky rolls. The smallest
   such M is recorded as the inferred size. Only checks whose IVs agree count
   as evidence: a mismatched walk's rolls are unrelated to the game's.
+- **False pins.** An appended move is drawn often (half the time for a pool
+  grown from 1 to 2), so early in a growth it can confirm as a move pin
+  across 8 spread cells; its encounters would then be left out, the
+  out-of-pool ring would stay empty, and the pin would publish the appended
+  move for every spawn of the slot (wrong about half the time). So there is
+  a second path: the pinned ring full (16), and the smallest M in N+1..N+4
+  that fits every in-pool entry also puts every pinned roll and every
+  out-of-pool roll at an index >= N, one move per index across both rings.
+  Then the slot is stale and the confirmed pins of that species, pool and
+  slot whose move is in the pinned ring end (reason `stale_pool`). A real
+  pin's rolls are unrelated to M: all sixteen land past the pool with
+  probability ((M − N)/M)^16, and the 8 or more in-pool entries, which a
+  real pin leaves at size N, fit M only by chance (1/M each in the modulo
+  case), so a real pin is ended this way with negligible probability
+  (`TestPoolRealPinNotStaleViaPinnedRing`).
 - **Action.** While stale, the derive path leaves that slot empty for that
-  species and form (any zone, either walk, including a Ditto's disguise
-  moves), unless a confirmed, unpaused move pin covers the record's slot: the
-  pin wins. The learner opens no move-pin candidate for a stale slot and ends
-  its open candidates for it (reason `stale_pool`). A confirmed pin is left
-  alone.
+  species and pool (any form sharing it, any zone, either walk, including a
+  Ditto's disguise moves), unless a confirmed, unpaused move pin covers the
+  record's slot: the pin wins. The learner opens no move-pin candidate for a
+  stale slot and ends its open candidates for it (reason `stale_pool`). A
+  confirmed pin is left alone, except by the false-pin path above.
 - **Clear.** An input whose pool size for the slot differs from N (the
   masterfile changed) clears it (reason `reload`); the derive path also
-  ignores an entry whose N differs from the pool it resolved, so a reload
-  takes effect before the next input. Without a reload it clears after 48 h
-  with no out-of-pool move for the slot (reason `expired`). A track that
-  never went stale is dropped after 2 × Unseen with no out-of-pool move.
+  ignores an entry whose N differs from the pool it resolved, and the API
+  leaves it out of `stale_pools`, so a reload takes effect before the next
+  input. Without a reload it clears after 48 h with no out-of-pool move for
+  the slot (reason `expired`). A stale flag is not withdrawn by later
+  contradicting evidence (in-pool encounters that fit N again): it clears
+  only on a reload or expiry. Accepted: replays measured false flags as
+  negligible, and a wrongly withheld slot costs a missing move, not a wrong
+  one. A track that never went stale is dropped after 2 × Unseen with no
+  out-of-pool move.
 - **Visible.** `[DERIVE_MODIFIER]` lines on stale and clear; trace rows of
   kind `modifier`, events `pool_stale` / `pool_cleared` with type
-  `stale_pool`, scope (species, form), effect (slot, pool size, inferred
-  size) and the evidence counts; `/api/derivation/modifiers` lists stale
-  pools in a `stale_pools` array; verify reports each stale episode.
+  `stale_pool`, scope (species, pool form), effect (slot, pool size,
+  inferred size) and the evidence counts; `/api/derivation/modifiers` lists
+  stale pools in a `stale_pools` array; verify reports each stale episode
+  (a pool flagged again after it cleared, same day, is a new entry `<id>#2`;
+  a row with no observed move on the slot is not counted; a move pin's
+  effect on a slot a stale pool withholds is not counted as the pin's
+  miss); `modreplay -compare` matches pool rows on their sizes as well.
 - **Inputs.** Check rows gain `quick_roll`, `charged_roll`, `quick_pool`,
-  `charged_pool` (sizes) and `obs_quick_index`, `obs_charged_index` (-1 = not
-  in the pool; absent = not reported or unresolved). `modreplay -masterfile`
-  resolves pools for logs written before (rolls are recomputed from the
+  `charged_pool` (sizes), `pool_form` and `obs_quick_index`,
+  `obs_charged_index` (-1 = not in the pool; absent = not reported or
+  unresolved). A row with pool sizes but no `pool_form` (written before it)
+  keys on its form. `modreplay -masterfile` resolves pools, pool form
+  included, for logs written before (rolls are recomputed from the
   encounter id, the walk and the form). The files are given in load order,
   oldest first; a row takes the current file when its pools reproduce the
   row's logged derived moves, else the first later file that does, which

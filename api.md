@@ -231,14 +231,19 @@ with an empty `modifiers` array.
 ```
 
 - `stale_pools` (always present; empty when none or the learner is off) lists
-  move pools the game has grown past Golbat's masterfile, per species, form
-  and slot. The derive path withholds a stale slot's derived move (a confirmed
-  move pin still applies; IVs, level, size and the other slot are unaffected).
-  `pool_size` is Golbat's pool size, `inferred_size` the size the encounters
-  fit, `since` when it turned stale; `evidence.in_pool` is the in-pool
-  encounters kept and `out_of_pool_cells` the distinct cells with an
-  out-of-pool move. It ends after 48 hours with no out-of-pool move, or at once
-  when a masterfile reload changes the pool's size.
+  move pools the game has grown past Golbat's masterfile, per species, pool
+  and slot. `form` is the pool's form: the form whose masterfile entry
+  supplies the pool, or 0 for the species' own pool, which every form without
+  moves of its own shares (a Minior's Meteor and core forms, for example).
+  The derive path withholds a stale slot's derived move for every form drawing
+  from that pool (a confirmed move pin still applies; IVs, level, size and the
+  other slot are unaffected). `pool_size` is Golbat's pool size,
+  `inferred_size` the size the encounters fit, `since` when it turned stale;
+  `evidence.in_pool` is the in-pool encounters kept and `out_of_pool_cells`
+  the distinct cells with an out-of-pool move. It ends after 48 hours with no
+  out-of-pool move. A masterfile reload that changes the pool's size ends it
+  at once: the entry leaves the list, and the derive path stops withholding,
+  as soon as the reloaded masterfile is in use.
 - `id` is `<start date>-<type>-<scope>-<effect>`. It names the effect, not the
   zone, so it appears once per timezone where the modifier is active;
   `region.zone` tells them apart. The list is sorted by `id`, then `region.zone`.

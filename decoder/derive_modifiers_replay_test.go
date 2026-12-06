@@ -625,7 +625,7 @@ func simulatePoolLog(t *testing.T, seed uint64, phases ...poolLogPhase) []string
 	for _, f := range files {
 		var out []byte
 		for _, row := range readEventLines(t, f) {
-			for _, k := range []string{"quick_roll", "charged_roll", "quick_pool", "charged_pool",
+			for _, k := range []string{"quick_roll", "charged_roll", "quick_pool", "charged_pool", "pool_form",
 				"obs_quick_index", "obs_charged_index"} {
 				delete(row, k)
 			}
@@ -712,7 +712,7 @@ func TestModReplayMasterFileFillsOldRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(res.Unmatched, func(u ModifierReplayUnmatched) bool {
-		return !u.Logged && u.Event == "pool_stale" && strings.Contains(u.ID, "-stale_pool-959-3272-quick")
+		return !u.Logged && u.Event == "pool_stale" && strings.Contains(u.ID, "-stale_pool-959-0-quick")
 	}) {
 		t.Fatalf("compare unmatched %+v lacks the replayed pool_stale", res.Unmatched)
 	}
@@ -902,4 +902,54 @@ func firstN(n uint8) []int {
 		out[k] = 101 + k
 	}
 	return out
+}
+
+// -compare matches a pool event only with one of the same sizes: a logged
+// 3→5 is not the replayed 3→4.
+func TestModReplayCompareMatchesPoolSizes(t *testing.T) {
+	files := simulatePoolLog(t, 9, poolLogPhase{n: 3, g: 4, count: 60})
+	opt := ModifierReplayOptions{MasterFiles: []MasterFileData{writePoolMasterFile(t, 3)}}
+	res, err := ReplayModifierLog(files, opt, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stale *deriveEventsModifierRow
+	for _, r := range res.Rows {
+		var row deriveEventsModifierRow
+		if err := json.Unmarshal(r, &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.Event == "pool_stale" {
+			stale = &row
+		}
+	}
+	if stale == nil || stale.Effect["inferred_size"] != float64(4) {
+		t.Fatalf("replayed pool_stale %+v, want 3→4", stale)
+	}
+	for _, c := range []struct {
+		inferred int
+		matched  bool
+	}{{4, true}, {5, false}} {
+		logged := *stale
+		logged.Effect = map[string]any{"slot": "quick", "pool_size": 3, "inferred_size": c.inferred}
+		line, err := json.Marshal(&logged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		f := filepath.Join(dir, filepath.Base(files[0]))
+		if err := os.WriteFile(f, append(append(mustRead(t, files[0]), line...), '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := ReplayModifierLog([]string{f}, opt, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unmatched := slices.ContainsFunc(res.Unmatched, func(u ModifierReplayUnmatched) bool {
+			return u.Event == "pool_stale"
+		})
+		if unmatched == c.matched {
+			t.Errorf("logged 3→%d: unmatched %+v, want matched %v", c.inferred, res.Unmatched, c.matched)
+		}
+	}
 }

@@ -194,18 +194,23 @@ var movePoolLookupDrops util.DropReporter
 // charged_moves override independently, so each list falls back to the
 // species' own separately.
 //
+// poolForm is the pools' identity for the stale move pool detector (design
+// 2026-11-17 §13): form when its own entry supplied either list, else 0 (the
+// species' lists). Forms that share a pool (Minior's Meteor and core forms,
+// forms without moves of their own) share one identity.
+//
 // ok is false when the species is unknown, or when either resolved list
 // (after the per-list fallback) is still empty — encounter.Draw.MoveIndices
 // requires a positive size for both pools (javarandom.Int panics on a bound
 // <= 0), so a caller must check ok before calling it and must not guess a
 // move when it is false.
-func movePoolsFor(data MasterFileData, pokemonId, form int16) (quick, charged []int, ok bool) {
+func movePoolsFor(data MasterFileData, pokemonId, form int16) (quick, charged []int, poolForm int16, ok bool) {
 	pokemon, found := data.Pokemon[int(pokemonId)]
 	if !found {
 		movePoolLookupDrops.Report(func(dropped int64) {
 			log.Warnf("[MOVEPOOL] %d move-pool lookups missed, most recently PokemonId %d", dropped, pokemonId)
 		})
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 	quick, charged = pokemon.QuickMoves, pokemon.ChargedMoves
 
@@ -217,16 +222,16 @@ func movePoolsFor(data MasterFileData, pokemonId, form int16) (quick, charged []
 			})
 		} else {
 			if len(formData.QuickMoves) > 0 {
-				quick = formData.QuickMoves
+				quick, poolForm = formData.QuickMoves, form
 			}
 			if len(formData.ChargedMoves) > 0 {
-				charged = formData.ChargedMoves
+				charged, poolForm = formData.ChargedMoves, form
 			}
 		}
 	}
 
 	if len(quick) == 0 || len(charged) == 0 {
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
-	return quick, charged, true
+	return quick, charged, poolForm, true
 }

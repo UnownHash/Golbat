@@ -235,6 +235,9 @@ type derivedMoveResult struct {
 	Move1, Move2           int32
 	QuickRoll, ChargedRoll int32 // raw Next(31) rolls the indices were cut from
 	QuickPool, ChargedPool []int
+	// PoolForm is the pools' identity (see movePoolsFor): the form whose
+	// masterfile entry supplied them, else 0.
+	PoolForm int16
 	// Resolved is false — and every other field its zero value — when the
 	// pools do not resolve at all: unknown species, an empty pool, or an
 	// uninitialized masterfile.
@@ -255,7 +258,7 @@ func derivedMoves(v *encounter.Draw, pokemonId, form int16) derivedMoveResult {
 	if !data.Initialized {
 		return derivedMoveResult{}
 	}
-	quick, charged, ok := movePoolsFor(data, pokemonId, form)
+	quick, charged, poolForm, ok := movePoolsFor(data, pokemonId, form)
 	if !ok {
 		return derivedMoveResult{}
 	}
@@ -267,6 +270,7 @@ func derivedMoves(v *encounter.Draw, pokemonId, form int16) derivedMoveResult {
 		ChargedRoll: m.ChargedRoll,
 		QuickPool:   quick,
 		ChargedPool: charged,
+		PoolForm:    poolForm,
 		Resolved:    true,
 	}
 }

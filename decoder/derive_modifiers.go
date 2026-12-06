@@ -32,11 +32,13 @@ type modifierEvent struct {
 	PokemonID, Form      int32
 	ObsQuick, ObsCharged int32 // observed moves; 0 = none
 	// QuickRoll/ChargedRoll are the raw Next(31) rolls of Golbat's move draw;
-	// QuickPool/ChargedPool its pool sizes (0 = unresolved). ObsQuickIdx and
-	// ObsChargedIdx locate the observed move in Golbat's pool: an index,
-	// modIdxOut (not in it) or modIdxNone (not reported or unresolved).
+	// QuickPool/ChargedPool its pool sizes (0 = unresolved), PoolForm the
+	// pools' identity (movePoolsFor). ObsQuickIdx and ObsChargedIdx locate
+	// the observed move in Golbat's pool: an index, modIdxOut (not in it) or
+	// modIdxNone (not reported or unresolved).
 	QuickRoll, ChargedRoll     int32
 	QuickPool, ChargedPool     uint8
+	PoolForm                   int16
 	ObsQuickIdx, ObsChargedIdx int8
 	// LevelDelta is observed − derived level, clamped to int8; meaningful
 	// only when Agree.Level is dimDisagree.
@@ -81,6 +83,7 @@ func newModifierEvent(ev deriveEventCheck) modifierEvent {
 	return modifierEvent{
 		QuickRoll: mv.QuickRoll, ChargedRoll: mv.ChargedRoll,
 		QuickPool: uint8(min(len(mv.QuickPool), math.MaxUint8)), ChargedPool: uint8(min(len(mv.ChargedPool), math.MaxUint8)),
+		PoolForm:    mv.PoolForm,
 		ObsQuickIdx: qIdx, ObsChargedIdx: cIdx,
 		Unix:       ev.Time.Unix(),
 		Cell:       modifierCell(ev.CellID, ev.Lat, ev.Lon),
@@ -374,6 +377,10 @@ type modTrack struct {
 	// of a confirmed one.
 	lost string
 	size *sizeState // size_cutoffs tracks only
+	// poolForm is the scope's pool identity (movePoolsFor) as of its latest
+	// resolved check (poolKnown), for matching move pins to stale pools.
+	poolForm  int16
+	poolKnown bool
 }
 
 // modPruneInterval is how often, in seconds of event time, feed prunes.
@@ -572,7 +579,7 @@ func (l *modifierLearner) check(st *modScopeState, sk modScopeKey, d modDim, agr
 	var own *modTrack
 	switch {
 	case agree:
-	case pin && l.poolStale(sk.Scope.PokemonID, sk.Scope.Form, modDimSlot(d)):
+	case pin && ev.slotPool(d) != 0 && l.poolStale(ev.PokemonID, int32(ev.PoolForm), modDimSlot(d)):
 		// A stale pool's slot opens no pin candidate; a confirmed pin's
 		// evidence goes on.
 		if t := l.tracks[modTrackKeyOf(sk, d, id)]; t != nil && t.mod != nil && t.mod.Status == modConfirmed {
@@ -602,9 +609,20 @@ func (l *modifierLearner) check(st *modScopeState, sk modScopeKey, d modDim, agr
 		}
 	}
 	if own != nil {
+		if pin && ev.slotPool(d) != 0 {
+			own.poolForm, own.poolKnown = ev.PoolForm, true
+		}
 		out = l.match(own, st.rec[d], ev, now, out)
 	}
 	return l.judge(st, d, now, out)
+}
+
+// slotPool is move dimension d's pool size (0 = unresolved).
+func (ev *modifierEvent) slotPool(d modDim) uint8 {
+	if d == modDimQuick {
+		return ev.QuickPool
+	}
+	return ev.ChargedPool
 }
 
 // modDimSlot is move dimension d's slot.

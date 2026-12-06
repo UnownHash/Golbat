@@ -250,6 +250,7 @@ type deriveEventsDeviation struct {
 	ChargedRoll   int32                  `json:"charged_roll"`
 	QuickPool     int                    `json:"quick_pool"`                  // 0 = unresolved
 	ChargedPool   int                    `json:"charged_pool"`                // 0 = unresolved
+	PoolForm      *int16                 `json:"pool_form,omitempty"`         // pools' identity (movePoolsFor); absent = unresolved
 	ObsQuickIdx   *int8                  `json:"obs_quick_index,omitempty"`   // -1 = not in pool; absent = none
 	ObsChargedIdx *int8                  `json:"obs_charged_index,omitempty"` // -1 = not in pool; absent = none
 	Move1InPool   bool                   `json:"move_1_in_pool"`
@@ -517,6 +518,8 @@ func (w *deriveEventsWriter) deviationRow(ev deriveEventCheck, ts int64, cell, z
 	if c.Moves.Resolved {
 		d.QuickRoll, d.ChargedRoll = c.Moves.QuickRoll, c.Moves.ChargedRoll
 		d.QuickPool, d.ChargedPool = len(c.Moves.QuickPool), len(c.Moves.ChargedPool)
+		pf := c.Moves.PoolForm
+		d.PoolForm = &pf
 		if i := modPoolIndex(c.Moves.QuickPool, c.Move1); i != modIdxNone {
 			d.ObsQuickIdx = &i
 		}

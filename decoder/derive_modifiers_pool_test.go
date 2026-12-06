@@ -9,7 +9,10 @@ import (
 	log "github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 
+	"github.com/guregu/null/v6"
+
 	"golbat/derive/encounter"
+	"golbat/pogo"
 )
 
 // poolGen makes encounter checks of one species and form (modCheck's,
@@ -40,6 +43,7 @@ func (p *poolGen) next(ts time.Time, cell s2.CellID) (ev modifierEvent, outOfPoo
 	p.count++
 	ev = modCheck(ts, cell)
 	ev.Strong = !p.weak
+	ev.PoolForm = int16(ev.Form) // the form has its own pools
 	draw := encounter.Derive(p.rng.Uint64(), false, ev.Strong, ev.Form)
 	md := draw.MoveDraw(p.n, p.n)
 	roll := md.QuickRoll
@@ -316,7 +320,7 @@ func clearedRow(t *testing.T, l *modifierLearner, reason string) {
 func TestPoolClearOnReload(t *testing.T) {
 	l, end := staleQuick(t)
 	ev := modCheck(end.Add(5*time.Second), cellA)
-	ev.QuickPool, ev.ObsQuickIdx, ev.QuickRoll = 4, 0, 1
+	ev.QuickPool, ev.ObsQuickIdx, ev.QuickRoll, ev.PoolForm = 4, 0, 1, 3272
 	l.feed(ev, modZone)
 	clearedRow(t, l, "reload")
 }
@@ -421,16 +425,16 @@ func TestPoolNFitsHalfNotStale(t *testing.T) {
 		st.push(int32(i)*1000, 0) // rolls < 2^29: index 0 at sizes 2 and 4
 	}
 	for i := range modPoolRing - 1 {
-		st.pushOut(1<<30 + int32(i)*1000) // index 2 at size 4: beyond the pool
+		st.pushOut(1<<30+int32(i)*1000, 901) // index 2 at size 4: beyond the pool
 	}
 	if st.fits(4) != modPoolRing || !st.beyond(4) {
 		t.Fatal("setup: size 4 should explain every entry")
 	}
-	if m := st.inferred(); m != 0 {
+	if m, _ := st.inferred(); m != 0 {
 		t.Fatalf("inferred %d, want none", m)
 	}
-	st.pushOut(1<<30 + 99)
-	if m := st.inferred(); m != 4 {
+	st.pushOut(1<<30+99, 901)
+	if m, _ := st.inferred(); m != 4 {
 		t.Fatalf("inferred %d with a full out-of-pool ring, want 4", m)
 	}
 }
@@ -443,11 +447,11 @@ func TestPoolOutOfPoolRollMustLandBeyond(t *testing.T) {
 		// index 0 at sizes 4 ((4r)>>31) and 5 (r % 5), but not 3 (r % 3 = 1)
 		st.push(10+15*int32(i), 0)
 	}
-	st.pushOut(1 << 30) // index 2 at size 4 (inside the pool), 4 at size 5
+	st.pushOut(1<<30, 901) // index 2 at size 4 (inside the pool), 4 at size 5
 	if st.fits(3) != 0 || st.fits(4) != modPoolRing || st.fits(5) != modPoolRing || st.beyond(4) || !st.beyond(5) {
 		t.Fatal("setup")
 	}
-	if m := st.inferred(); m != 5 {
+	if m, _ := st.inferred(); m != 5 {
 		t.Fatalf("inferred %d, want 5", m)
 	}
 }
@@ -482,13 +486,13 @@ func TestPoolSizeOneNeedsFullOutRing(t *testing.T) {
 		st.push(int32(i)*1000, 0) // index 0 at size 2
 	}
 	for i := range modPoolRing - 1 {
-		st.pushOut(1<<30 + int32(i)*1000) // index 1 at size 2: beyond the pool
+		st.pushOut(1<<30+int32(i)*1000, 901) // index 1 at size 2: beyond the pool
 	}
-	if m := st.inferred(); m != 0 {
+	if m, _ := st.inferred(); m != 0 {
 		t.Fatalf("inferred %d with %d out-of-pool rolls, want none", m, st.nOutRing)
 	}
-	st.pushOut(1<<30 + 99)
-	if m := st.inferred(); m != 2 {
+	st.pushOut(1<<30+99, 901)
+	if m, _ := st.inferred(); m != 2 {
 		t.Fatalf("inferred %d with a full out-of-pool ring, want 2", m)
 	}
 }
@@ -534,7 +538,7 @@ func TestPoolRuntimeLogsAndRepublishes(t *testing.T) {
 	}
 	before := r.lastPublish
 	ev := modCheck(end.Add(5*time.Second), cellA)
-	ev.QuickPool, ev.ObsQuickIdx = 4, 0
+	ev.QuickPool, ev.ObsQuickIdx, ev.PoolForm = 4, 0, 3272
 	r.handle(ev)
 	if !logged("[DERIVE_MODIFIER] stale move pool quick 959/3272 cleared reason=reload") {
 		t.Fatal("no clear log line")
@@ -547,6 +551,10 @@ func TestPoolRuntimeLogsAndRepublishes(t *testing.T) {
 // A stale pool is published to the derive path's index and the API list; a
 // clear removes both.
 func TestPoolRuntimePublishesStaleIndexAndList(t *testing.T) {
+	withMasterFileData(t, MasterFileData{Initialized: true, Pokemon: map[int]MasterFilePokemon{
+		959: {QuickMoves: []int{1, 2}, ChargedMoves: []int{3}, Forms: map[int]MasterFileForm{
+			3272: {QuickMoves: []int{101, 102, 103}, ChargedMoves: []int{268, 300}}}},
+	}})
 	r := newModifierRuntime(defaultModifierParams(), 64)
 	tick := modT0
 	r.clock = func() time.Time { tick = tick.Add(time.Nanosecond); return tick }
@@ -574,12 +582,211 @@ func TestPoolRuntimePublishesStaleIndexAndList(t *testing.T) {
 		t.Errorf("stale pool %+v", sp)
 	}
 	ev := modCheck(end.Add(5*time.Second), cellA)
-	ev.QuickPool, ev.ObsQuickIdx = 4, 0
+	ev.QuickPool, ev.ObsQuickIdx, ev.PoolForm = 4, 0, 3272
 	r.handle(ev)
 	if staleMovePool(959, 3272, modSlotQuick, 3) {
 		t.Error("index still stale after the clear")
 	}
 	if api := GetApiDerivationModifiers(modT0); api.StalePools == nil || len(api.StalePools) != 0 {
 		t.Errorf("stale_pools = %#v after the clear, want empty non-nil", api.StalePools)
+	}
+}
+
+// sharedPoolData installs a masterfile whose species 1 (forms 10 and 11) and
+// Minior (Meteor and core forms) have no form pools of their own: each
+// species' forms share its pools, identity 0.
+func sharedPoolData(t *testing.T) {
+	t.Helper()
+	types := MasterFileForm{Types: []int{1}}
+	withMasterFileData(t, MasterFileData{Initialized: true, Pokemon: map[int]MasterFilePokemon{
+		1: {QuickMoves: []int{214, 215, 216}, ChargedMoves: []int{90, 91, 92},
+			Forms: map[int]MasterFileForm{10: types, 11: types}},
+		int(pogo.HoloPokemonId_MINIOR): {QuickMoves: []int{214, 215, 216}, ChargedMoves: []int{90, 91, 92},
+			Forms: map[int]MasterFileForm{
+				int(pogo.PokemonDisplayProto_MINIOR_METEOR): types,
+				int(pogo.PokemonDisplayProto_MINIOR_GREEN):  types,
+			}},
+	}})
+}
+
+// staleUnder makes the quick pool (3 moves, the game's 4) stale from
+// evidence of species/form only, resolving each event's pool identity as
+// the check path does, and publishes it to the derive path.
+func staleUnder(t *testing.T, species, form int32) {
+	t.Helper()
+	draw := encounter.Derive(1, false, false, form)
+	poolForm := derivedMoves(&draw, int16(species), int16(form)).PoolForm
+	l := newTracingLearner()
+	p := newPoolGen(9, modSlotQuick, 3, 4)
+	cells := modWideCells(5)
+	for i := range 120 {
+		ev, _ := p.next(modT0.Add(time.Duration(i)*5*time.Second), cells[i%len(cells)])
+		ev.PokemonID, ev.Form, ev.PoolForm = species, form, poolForm
+		l.feed(ev, modZone)
+	}
+	stale := l.stalePools()
+	if len(stale) != 1 {
+		t.Fatalf("stale pools %+v, want one", stale)
+	}
+	withStalePools(t, stale...)
+}
+
+// Stale pools are keyed on the pools' identity: forms sharing a pool share
+// the flag, so evidence under one form withholds another's slot.
+func TestStalePoolSharedPoolIdentity(t *testing.T) {
+	withDeriveIv(t, true)
+	sharedPoolData(t)
+	d10, d11 := encounter.Derive(1, false, false, 10), encounter.Derive(1, false, false, 11)
+	if a, b := derivedMoves(&d10, 1, 10), derivedMoves(&d11, 1, 11); a.PoolForm != 0 || b.PoolForm != 0 {
+		t.Fatalf("pool identity %d/%d, want 0/0", a.PoolForm, b.PoolForm)
+	}
+	staleUnder(t, 1, 10)
+	p := adjRecord(1, adjLatA, adjLonA, false)
+	p.SetForm(null.IntFrom(11))
+	p.deriveIvIfAbsent()
+	if p.Move1.Valid {
+		t.Errorf("form 11 Move1 = %v, want withheld (shares form 10's stale pool)", p.Move1)
+	}
+	if !p.Move2.Valid {
+		t.Error("form 11 Move2 not derived")
+	}
+}
+
+// A Minior's evidence arrives under the Meteor form; a sighting derives
+// under its core form, which shares the pool.
+func TestStalePoolMiniorCoreSharesMeteorPool(t *testing.T) {
+	withDeriveIv(t, true)
+	sharedPoolData(t)
+	staleUnder(t, int32(pogo.HoloPokemonId_MINIOR), int32(pogo.PokemonDisplayProto_MINIOR_METEOR))
+	p := adjRecord(int16(pogo.HoloPokemonId_MINIOR), adjLatA, adjLonA, false)
+	p.SetForm(null.IntFrom(int64(pogo.PokemonDisplayProto_MINIOR_GREEN)))
+	p.SetDisplayPokemonId(null.IntFrom(int64(pogo.HoloPokemonId_MINIOR)))
+	p.SetDisplayPokemonForm(null.IntFrom(int64(pogo.PokemonDisplayProto_MINIOR_METEOR)))
+	p.deriveIvIfAbsent()
+	if p.Move1.Valid {
+		t.Errorf("core Move1 = %v, want withheld (shares the Meteor form's stale pool)", p.Move1)
+	}
+}
+
+// poolEvent is a quick-slot check of strong 959/3272 against a 1-move pool
+// (pool identity 3272): move at idx (modIdxOut when not in it) from roll.
+func poolEvent(ts time.Time, cell s2.CellID, roll, move int32, idx int8) modifierEvent {
+	ev := modCheck(ts, cell)
+	ev.PoolForm, ev.QuickPool, ev.QuickRoll, ev.ObsQuick, ev.ObsQuickIdx = 3272, 1, roll, move, idx
+	if idx == modIdxOut {
+		ev.Agree.Quick = dimDisagree
+	}
+	return ev
+}
+
+// Each index past Golbat's pool is one move: out-of-pool moves of two ids
+// that a candidate size puts at the same index rule that size out.
+func TestPoolOutOfPoolIndexOneMove(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		moves [2]int32
+		stale bool
+	}{{"one move", [2]int32{901, 901}, true}, {"two moves", [2]int32{901, 902}, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			l := newTracingLearner()
+			cells := modWideCells(4)
+			ts := modT0
+			for i := range modPoolRing {
+				ts = ts.Add(5 * time.Second)
+				// index 1 at size 2: beyond the 1-move pool
+				l.feed(poolEvent(ts, cells[i%len(cells)], 1<<30+int32(i)*1000, c.moves[i%2], modIdxOut), modZone)
+				ts = ts.Add(5 * time.Second)
+				// index 0 at size 2
+				l.feed(poolEvent(ts, cells[i%len(cells)], int32(i)*1000, 101, 0), modZone)
+			}
+			if got := l.poolStale(959, 3272, modSlotQuick); got != c.stale {
+				t.Fatalf("stale = %v, want %v", got, c.stale)
+			}
+		})
+	}
+}
+
+// confirmChargedPin confirms the strong scope's pin of charged move, from
+// checks whose pools did not resolve.
+func confirmChargedPin(t *testing.T, l *modifierLearner, move int32, end time.Time) {
+	t.Helper()
+	cells := modWideCells(10)
+	var trs []modifierTransition
+	for i := range 10 {
+		ts := end.Add(time.Duration(i-9) * time.Second)
+		trs = append(trs, l.feed(modCheck(ts, cells[i], withCharged(move)), modZone)...)
+	}
+	if len(trs) != 2 || trs[1].State != modConfirmed {
+		t.Fatalf("transitions %v, want candidate then confirmed", states(trs))
+	}
+}
+
+// A pool grown from 1 to 2 whose appended move confirmed as a pin early:
+// the pinned encounters go to the pinned ring, whose full ring of rolls all
+// beyond the pool under size 2 flags the slot and ends the false pin.
+func TestPoolFalsePinFromGrowth(t *testing.T) {
+	l := newTracingLearner()
+	confirmChargedPin(t, l, 901, modT0)
+	p := newPoolGen(21, modSlotCharged, 1, 2)
+	p.weak = true
+	cells := modWideCells(5)
+	var ended []*derivationModifier
+	for i := 0; i < 400 && !l.poolStale(959, 3272, modSlotCharged); i++ {
+		ev, _ := p.next(modT0.Add(time.Duration(i+1)*5*time.Second), cells[i%len(cells)])
+		for _, tr := range l.feed(ev, modZone) {
+			if tr.State == modEnded && tr.Mod.Status == modEnded && tr.Mod.Scope.Strong && tr.Mod.Effect.Move == 901 {
+				ended = append(ended, tr.Mod)
+			}
+		}
+	}
+	if !l.poolStale(959, 3272, modSlotCharged) {
+		t.Fatal("never stale")
+	}
+	staleRow(t, l, modSlotCharged, 1, 2)
+	if len(ended) != 1 || ended[0].EndReason != "stale_pool" {
+		t.Fatalf("strong pin of 901 ended %+v, want once with reason stale_pool", ended)
+	}
+	for _, m := range l.active() {
+		if m.Type == modMovePin && m.Effect.Move == 901 && m.Status == modConfirmed {
+			t.Fatalf("pin %s still confirmed", apiModifierID(m))
+		}
+	}
+}
+
+// A real out-of-pool pin on a third of the encounters, the game's pool
+// unchanged: its rolls are unrelated to any size, so the pinned ring never
+// flags the slot.
+func TestPoolRealPinNotStaleViaPinnedRing(t *testing.T) {
+	for _, n := range []int32{1, 3} {
+		for seed := range uint64(20) {
+			l := newTracingLearner()
+			confirmChargedPin(t, l, 494, modT0)
+			p := newPoolGen(200+seed, modSlotCharged, n, n)
+			p.weak, p.pinEvery, p.pin, p.pinIdx = true, 3, 494, modIdxOut
+			poolRun(l, p, modT0.Add(time.Second), 300, modWideCells(10))
+			if l.poolStale(959, 3272, modSlotCharged) || len(poolTraces(l.takeTrace(), modTracePoolStale)) != 0 {
+				t.Fatalf("n=%d seed %d: a real pin flagged the slot", n, seed)
+			}
+			if m := strongPin(t, l); m.Status != modConfirmed {
+				t.Fatalf("n=%d seed %d: pin %v", n, seed, m.Status)
+			}
+		}
+	}
+}
+
+// The API lists a stale pool only while the masterfile's pool still has the
+// stale size: a reload that changed it drops the entry at once, as the
+// derive path stops withholding at once.
+func TestStalePoolListDropsReloaded(t *testing.T) {
+	withStalePools(t, modPoolSnapshot{PokemonID: 1, Slot: modSlotQuick, N: 3, M: 4},
+		modPoolSnapshot{PokemonID: 1, Slot: modSlotCharged, N: 3, M: 4})
+	stalePoolData(t, 3, 4)
+	got := GetApiDerivationModifiers(modT0).StalePools
+	if len(got) != 1 || got[0].Slot != modSlotQuick {
+		t.Fatalf("stale_pools %+v, want the quick pool only (charged reloaded to 4)", got)
+	}
+	stalePoolData(t, 4, 4)
+	if got := GetApiDerivationModifiers(modT0).StalePools; got == nil || len(got) != 0 {
+		t.Fatalf("stale_pools %#v after both reloaded, want empty", got)
 	}
 }
