@@ -522,7 +522,17 @@ func modifierEventFromRow(d *deriveEventsDeviation) modifierEvent {
 		obsSize = uint8(s)
 	}
 	delta := d.Observed.Level - d.Derived.Level
+	qIdx, cIdx := modIdxNone, modIdxNone
+	if d.ObsQuickIdx != nil {
+		qIdx = *d.ObsQuickIdx
+	}
+	if d.ObsChargedIdx != nil {
+		cIdx = *d.ObsChargedIdx
+	}
 	return modifierEvent{
+		QuickRoll: d.QuickRoll, ChargedRoll: d.ChargedRoll,
+		QuickPool: uint8(min(d.QuickPool, math.MaxUint8)), ChargedPool: uint8(min(d.ChargedPool, math.MaxUint8)),
+		ObsQuickIdx: qIdx, ObsChargedIdx: cIdx,
 		Unix:       d.EventTs,
 		Cell:       cellFromToken(d.Cell),
 		SizeRoll:   d.SizeRoll,
@@ -542,7 +552,7 @@ func modifierEventFromRow(d *deriveEventsDeviation) modifierEvent {
 // modifierSightingFromRow is the learner's event for a sighting row.
 func modifierSightingFromRow(s *deriveEventsSighting) modifierEvent {
 	return modifierEvent{Unix: cmp.Or(s.EventTs, s.Ts), Cell: cellFromToken(s.Cell), PokemonID: s.PokemonID, Form: s.Form,
-		Strong: s.Strong, Sighting: true}
+		Strong: s.Strong, Sighting: true, ObsQuickIdx: modIdxNone, ObsChargedIdx: modIdxNone}
 }
 
 // cellFromToken is the cell of a level-14 token, 0 for "" or an invalid one.

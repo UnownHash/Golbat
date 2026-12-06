@@ -241,11 +241,38 @@ func size(r *javarandom.Random, form int32) (int32, float64) {
 // returning the first call's indices would look correct for whatever sizes
 // the caller passed. A fresh pair of indices needs a fresh Draw.
 func (d *Draw) MoveIndices(quickPoolSize, chargedPoolSize int32) (quickIndex, chargedIndex int32) {
+	m := d.MoveDraw(quickPoolSize, chargedPoolSize)
+	return m.QuickIndex, m.ChargedIndex
+}
+
+// MoveDraw is one encounter's move draw: the pool indices and the raw
+// Next(31) rolls they were cut from.
+type MoveDraw struct {
+	QuickIndex, ChargedIndex int32
+	QuickRoll, ChargedRoll   int32
+}
+
+// IndexFor is the pool index a roll gives for a pool of size: multiply-shift
+// for a power of two, else the remainder. It is exact for the accepted roll
+// of a draw; a rejected roll never reaches a caller.
+func IndexFor(roll, size int32) int32 {
+	if size&(size-1) == 0 {
+		return int32((int64(size) * int64(roll)) >> 31)
+	}
+	return roll % size
+}
+
+// MoveDraw is MoveIndices that also returns the rolls; the same once-only
+// rule applies.
+func (d *Draw) MoveDraw(quickPoolSize, chargedPoolSize int32) MoveDraw {
 	if d.moveIndicesDrawn {
 		panic("encounter: MoveIndices called twice on the same Draw")
 	}
 	d.moveIndicesDrawn = true
-	return d.gen.Int(quickPoolSize), d.gen.Int(chargedPoolSize)
+	var m MoveDraw
+	m.QuickIndex, m.QuickRoll = d.gen.IntRoll(quickPoolSize)
+	m.ChargedIndex, m.ChargedRoll = d.gen.IntRoll(chargedPoolSize)
+	return m
 }
 
 // ClassifySize is the size class the game's cuts give roll, for a strong

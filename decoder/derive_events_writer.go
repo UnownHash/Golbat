@@ -246,6 +246,12 @@ type deriveEventsDeviation struct {
 	ObservedMove2 int32                  `json:"observed_move_2"`
 	DerivedMove1  int32                  `json:"derived_move_1"`
 	DerivedMove2  int32                  `json:"derived_move_2"`
+	QuickRoll     int32                  `json:"quick_roll"`
+	ChargedRoll   int32                  `json:"charged_roll"`
+	QuickPool     int                    `json:"quick_pool"`                  // 0 = unresolved
+	ChargedPool   int                    `json:"charged_pool"`                // 0 = unresolved
+	ObsQuickIdx   *int8                  `json:"obs_quick_index,omitempty"`   // -1 = not in pool; absent = none
+	ObsChargedIdx *int8                  `json:"obs_charged_index,omitempty"` // -1 = not in pool; absent = none
 	Move1InPool   bool                   `json:"move_1_in_pool"`
 	Move2InPool   bool                   `json:"move_2_in_pool"`
 	Agree         struct {
@@ -507,6 +513,16 @@ func (w *deriveEventsWriter) deviationRow(ev deriveEventCheck, ts int64, cell, z
 		DerivedMove1: c.Moves.Move1, DerivedMove2: c.Moves.Move2,
 		Move1InPool: deriveEventsInPool(c.Moves, c.Moves.QuickPool, c.Move1),
 		Move2InPool: deriveEventsInPool(c.Moves, c.Moves.ChargedPool, c.Move2),
+	}
+	if c.Moves.Resolved {
+		d.QuickRoll, d.ChargedRoll = c.Moves.QuickRoll, c.Moves.ChargedRoll
+		d.QuickPool, d.ChargedPool = len(c.Moves.QuickPool), len(c.Moves.ChargedPool)
+		if i := modPoolIndex(c.Moves.QuickPool, c.Move1); i != modIdxNone {
+			d.ObsQuickIdx = &i
+		}
+		if i := modPoolIndex(c.Moves.ChargedPool, c.Move2); i != modIdxNone {
+			d.ObsChargedIdx = &i
+		}
 	}
 	if ev.Agree.Deviates() {
 		d.Kind = "deviation"

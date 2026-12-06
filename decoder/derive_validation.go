@@ -233,6 +233,7 @@ func derivationLogReasons(mismatch, moveOutOfPool bool, dittoConflict string) []
 // derivedMoveResult is derivedMoves' answer.
 type derivedMoveResult struct {
 	Move1, Move2           int32
+	QuickRoll, ChargedRoll int32 // raw Next(31) rolls the indices were cut from
 	QuickPool, ChargedPool []int
 	// Resolved is false — and every other field its zero value — when the
 	// pools do not resolve at all: unknown species, an empty pool, or an
@@ -258,10 +259,12 @@ func derivedMoves(v *encounter.Draw, pokemonId, form int16) derivedMoveResult {
 	if !ok {
 		return derivedMoveResult{}
 	}
-	quickIndex, chargedIndex := v.MoveIndices(int32(len(quick)), int32(len(charged)))
+	m := v.MoveDraw(int32(len(quick)), int32(len(charged)))
 	return derivedMoveResult{
-		Move1:       int32(quick[quickIndex]),
-		Move2:       int32(charged[chargedIndex]),
+		Move1:       int32(quick[m.QuickIndex]),
+		Move2:       int32(charged[m.ChargedIndex]),
+		QuickRoll:   m.QuickRoll,
+		ChargedRoll: m.ChargedRoll,
 		QuickPool:   quick,
 		ChargedPool: charged,
 		Resolved:    true,

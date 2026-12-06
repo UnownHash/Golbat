@@ -31,6 +31,13 @@ type modifierEvent struct {
 	SizeRoll             float64
 	PokemonID, Form      int32
 	ObsQuick, ObsCharged int32 // observed moves; 0 = none
+	// QuickRoll/ChargedRoll are the raw Next(31) rolls of Golbat's move draw;
+	// QuickPool/ChargedPool its pool sizes (0 = unresolved). ObsQuickIdx and
+	// ObsChargedIdx locate the observed move in Golbat's pool: an index,
+	// modIdxOut (not in it) or modIdxNone (not reported or unresolved).
+	QuickRoll, ChargedRoll     int32
+	QuickPool, ChargedPool     uint8
+	ObsQuickIdx, ObsChargedIdx int8
 	// LevelDelta is observed − derived level, clamped to int8; meaningful
 	// only when Agree.Level is dimDisagree.
 	LevelDelta int8
@@ -40,6 +47,25 @@ type modifierEvent struct {
 	Sighting   bool // a first sighting: no check, Agree has no opinion
 }
 
+const (
+	modIdxOut  int8 = -1 // observed move is not in Golbat's pool
+	modIdxNone int8 = -2 // move not reported, or pool unresolved
+)
+
+// modPoolIndex is move's index in pool, modIdxOut if absent, modIdxNone for
+// an unreported move. Allocation-free.
+func modPoolIndex(pool []int, move int32) int8 {
+	if move == 0 {
+		return modIdxNone
+	}
+	for i, m := range pool {
+		if m == int(move) {
+			return int8(min(i, math.MaxInt8))
+		}
+	}
+	return modIdxOut
+}
+
 // newModifierEvent builds the learner's event from the events log's entry.
 func newModifierEvent(ev deriveEventCheck) modifierEvent {
 	obsSize := uint8(0)
@@ -47,7 +73,15 @@ func newModifierEvent(ev deriveEventCheck) modifierEvent {
 		obsSize = uint8(s)
 	}
 	delta := ev.Check.Observed.Level - ev.Check.Derived.Level
+	mv := ev.Check.Moves
+	qIdx, cIdx := modIdxNone, modIdxNone
+	if mv.Resolved {
+		qIdx, cIdx = modPoolIndex(mv.QuickPool, ev.Check.Move1), modPoolIndex(mv.ChargedPool, ev.Check.Move2)
+	}
 	return modifierEvent{
+		QuickRoll: mv.QuickRoll, ChargedRoll: mv.ChargedRoll,
+		QuickPool: uint8(min(len(mv.QuickPool), math.MaxUint8)), ChargedPool: uint8(min(len(mv.ChargedPool), math.MaxUint8)),
+		ObsQuickIdx: qIdx, ObsChargedIdx: cIdx,
 		Unix:       ev.Time.Unix(),
 		Cell:       modifierCell(ev.CellID, ev.Lat, ev.Lon),
 		SizeRoll:   ev.Check.SizeRoll,

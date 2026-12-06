@@ -350,6 +350,8 @@ func TestModReplayWarnsIncomplete(t *testing.T) {
 func TestModReplayEventFromRow(t *testing.T) {
 	ev := replayCheck(modT0, 3, []int64{0, 0, 0, int64(modWideCells(4)[3])}, 5)
 	ev.Check.Move1, ev.Check.Move2 = 200, 494
+	ev.Check.Moves = derivedMoveResult{Resolved: true, QuickPool: []int{100, 200}, ChargedPool: []int{300, 400, 500},
+		QuickRoll: 77, ChargedRoll: 88}
 	ev.Agree.Charged = dimDisagree
 	ev.Agree.Size = dimNoOpinion
 	w := newTestDeriveEventsWriter(t, t.TempDir(), &testClock{modT0})

@@ -101,7 +101,7 @@ checks = "deviations"
 # Sightings do not keep it alive. start <= confirm <= 16; end and zone_wide_cells are no longer
 # used (ignored with a warning). Two or more strong species at one level offset in a zone are
 # listed as an all-strong summary, never applied. Transitions are logged as [DERIVE_MODIFIER];
-# state is in memory only (a restart relearns). Enabling it reserves ~1 MB for the event queue.
+# state is in memory only (a restart relearns). Enabling it reserves ~1.2 MB for the event queue.
 [derivation_modifiers]
 enabled = false
 start = 3

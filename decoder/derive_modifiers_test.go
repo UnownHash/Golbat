@@ -983,3 +983,25 @@ func TestModifierLearnerDirtyGrowthAsShrink(t *testing.T) {
 		t.Fatalf("unexplained readmitted cell: %+v, want %+v and the cell covered", got, shrink)
 	}
 }
+
+func TestModifierEventCarriesPool(t *testing.T) {
+	ev := deriveEventCheck{Time: modT0, PokemonID: 1, Check: derivationCheck{
+		Moves: derivedMoveResult{Resolved: true, QuickPool: []int{10, 11, 12}, ChargedPool: []int{20, 21},
+			QuickRoll: 123, ChargedRoll: 456},
+		Move1: 12, Move2: 99,
+	}}
+	got := newModifierEvent(ev)
+	if got.QuickPool != 3 || got.ObsQuickIdx != 2 || got.ChargedPool != 2 || got.ObsChargedIdx != modIdxOut ||
+		got.QuickRoll != 123 || got.ChargedRoll != 456 {
+		t.Fatalf("event %+v", got)
+	}
+	ev.Check.Move1, ev.Check.Move2 = 0, 0
+	if got := newModifierEvent(ev); got.ObsQuickIdx != modIdxNone || got.ObsChargedIdx != modIdxNone {
+		t.Fatalf("unreported: %+v", got)
+	}
+	ev.Check.Moves = derivedMoveResult{}
+	ev.Check.Move1 = 12
+	if got := newModifierEvent(ev); got.QuickPool != 0 || got.ObsQuickIdx != modIdxNone {
+		t.Fatalf("unresolved: %+v", got)
+	}
+}
