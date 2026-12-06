@@ -25,10 +25,16 @@ import (
 // threshold is the log's start row's, else the default; From and To (zero =
 // unbounded) bound the event time of the rows used, From inclusive, To
 // exclusive.
+//
+// SweepPhase shifts the replay's sweeps from whole minutes of event time to
+// that many seconds past each minute. The live worker sweeps at whole
+// minutes; a log written before it did swept at its start time's phase
+// (the second at which the live run's ended-unconfirmed rows fall).
 type ModifierReplayOptions struct {
 	Start, Confirm int
 	Window, Unseen time.Duration
 	From, To       time.Time
+	SweepPhase     time.Duration
 }
 
 // ModifierReplayResult is a replay's output. Rows are the learner's trace
@@ -206,6 +212,7 @@ func StreamModifierLog(files []string, opt ModifierReplayOptions, compare bool, 
 	}
 
 	r := &modReplay{res: res, emit: emit, compare: compare, cells: make(map[s2.CellID]struct{})}
+	phase := ((int64(opt.SweepPhase/time.Second) % 60) + 60) % 60
 	maxTs := sc.maxTs
 	var p modifierParams
 	var restarts []modReplayStart
@@ -233,7 +240,7 @@ func StreamModifierLog(files []string, opt ModifierReplayOptions, compare bool, 
 			r.l = newModifierLearner(p)
 			r.l.tracing = true
 			r.add(modifierParamsRow(p, checks, in.unix))
-			r.next = (in.unix/60 + 1) * 60
+			r.next = ((in.unix-phase)/60+1)*60 + phase
 		}
 		if in.unix < lastFed {
 			late++
@@ -330,7 +337,7 @@ func StreamModifierLog(files []string, opt ModifierReplayOptions, compare bool, 
 		if sc.lastEnded > 0 {
 			horizon = max(horizon, sc.lastEnded+int64(max(p.Unseen, p.Window)/time.Second)+60)
 		}
-		horizon = (horizon + 59) / 60 * 60
+		horizon = (horizon-phase+59)/60*60 + phase
 		if !opt.To.IsZero() {
 			horizon = min(horizon, opt.To.Unix())
 		}

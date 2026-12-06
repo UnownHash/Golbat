@@ -21,6 +21,7 @@ func main() {
 	flag.IntVar(&opt.Confirm, "confirm", 0, "confirmation threshold (0 = the log's, else default)")
 	flag.DurationVar(&opt.Window, "window", 0, "evidence window (0 = the log's, else default)")
 	flag.DurationVar(&opt.Unseen, "unseen", 0, "unseen time before a modifier ends (0 = the log's, else default)")
+	flag.DurationVar(&opt.SweepPhase, "sweep-phase", 0, "sweep at this offset past each minute (logs from before the live worker swept at whole minutes; e.g. 47s)")
 	flag.StringVar(&from, "from", "", "first event time to replay (RFC 3339)")
 	flag.StringVar(&to, "to", "", "event time to stop before (RFC 3339)")
 	flag.BoolVar(&compare, "compare", false, "compare replayed transitions with the logged ones")

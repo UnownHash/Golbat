@@ -316,11 +316,11 @@ func (r *modifierRuntime) start() {
 	}()
 }
 
-// run feeds events until the channel is closed, sweeping every
-// sweepInterval.
+// run feeds events until the channel is closed, sweeping at each whole
+// sweepInterval of wall time.
 func (r *modifierRuntime) run() {
-	ticker := time.NewTicker(r.sweepInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(untilNextSweep(time.Now(), r.sweepInterval))
+	defer timer.Stop()
 	for {
 		select {
 		case ev, ok := <-r.events:
@@ -328,10 +328,21 @@ func (r *modifierRuntime) run() {
 				return
 			}
 			r.handle(ev)
-		case now := <-ticker.C:
+		case now := <-timer.C:
 			r.sweep(now)
+			timer.Reset(untilNextSweep(time.Now(), r.sweepInterval))
 		}
 	}
+}
+
+// untilNextSweep is the wait from now to the next whole interval of wall
+// time. Sweeps are aligned (whole minutes) rather than counted from start,
+// because a sweep can end a candidate (its deadline) between two checks: a
+// replay, which sweeps at whole minutes of event time, then sees the same
+// ends between the same checks. Re-aligning on every sweep also follows a
+// stepped wall clock.
+func untilNextSweep(now time.Time, interval time.Duration) time.Duration {
+	return now.Truncate(interval).Add(interval).Sub(now)
 }
 
 // handle feeds one event in its cell's zone.

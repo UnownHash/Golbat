@@ -505,3 +505,57 @@ func TestModReplayListsUnmatched(t *testing.T) {
 		t.Fatalf("mismatched %d unmatched %+v, want %+v", res.Mismatched, res.Unmatched, want)
 	}
 }
+
+// A candidate past its deadline ends at the first sweep after it: at a whole
+// minute by default, at SweepPhase past one when set.
+func TestModReplaySweepPhase(t *testing.T) {
+	cells := []int64{}
+	for _, c := range modWideCells(3) { // too few cells to go zone-wide
+		cells = append(cells, int64(c))
+	}
+	dir := t.TempDir()
+	clock := &testClock{modT0}
+	w := newTestDeriveEventsWriter(t, dir, clock)
+	w.checks = "all"
+	w.handleTrace(modifierParamsRow(defaultModifierParams(), "all", modT0.Unix()))
+	for i := 0; i <= 15; i++ { // a match every 10 minutes, past the 2 h deadline
+		ts := modT0.Add(time.Duration(i)*10*time.Minute + 7*time.Second)
+		clock.t = ts
+		w.handle(replayCheck(ts, i%len(cells), cells, 5))
+	}
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []time.Duration{0, 47 * time.Second} {
+		res, err := ReplayModifierLog(replayFiles(t, dir), ModifierReplayOptions{SweepPhase: phase}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ended []int64
+		for _, raw := range res.Rows {
+			var row deriveEventsModifierRow
+			if err := json.Unmarshal(raw, &row); err != nil {
+				t.Fatal(err)
+			}
+			if row.Event == "ended" && row.Reason == "unconfirmed" {
+				ended = append(ended, row.EventTs)
+			}
+		}
+		if len(ended) == 0 {
+			t.Fatalf("phase %s: no unconfirmed end", phase)
+		}
+		if got := time.Duration(ended[0]%60) * time.Second; got != phase {
+			t.Errorf("phase %s: ended at %ds past the minute", phase, ended[0]%60)
+		}
+	}
+}
+
+func TestUntilNextSweepAligned(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 4, 47, 300_000_000, time.UTC)
+	if got, want := untilNextSweep(now, time.Minute), 12*time.Second+700*time.Millisecond; got != want {
+		t.Fatalf("until next sweep %s, want %s", got, want)
+	}
+	if got := untilNextSweep(now.Truncate(time.Minute), time.Minute); got != time.Minute {
+		t.Fatalf("on the minute: until next sweep %s, want 1m", got)
+	}
+}

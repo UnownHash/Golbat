@@ -608,3 +608,15 @@ sighting rows.
   and check rows that are not first encounters are not decoded.
 - Memory no longer grows with the log; what remains is fixed (for
   `modreplay`, the decoder package's own data, about 150 MB of heap).
+
+**Sweep alignment (2026-12-06).** The first live compare matched 6244
+transitions and left 52 unmatched, all chains on a few modifiers. The cause
+was the sweep clock: the live worker swept every minute counted from its
+start (in that run at :47 past each minute) and the replay at whole minutes
+of event time. A candidate past its deadline ends at a sweep, so a match
+falling between the two sweep times went to the old candidate in one run
+and to a new one in the other, and the runs drifted apart from there. The
+live worker now sweeps at whole minutes of wall time (a timer re-aligned at
+every sweep, which also follows a stepped clock), so a replay sweeps when it
+did. For logs written before, `modreplay -sweep-phase 47s` sweeps at that
+second past each minute (the second the live run's unconfirmed ends fall on).
