@@ -57,11 +57,25 @@ func main() {
 	fmt.Fprintf(os.Stderr, "replayed %d trace rows\n", res.RowCount)
 	if compare {
 		fmt.Fprintf(os.Stderr, "compared %d transitions, %d mismatched\n", res.Compared, res.Mismatched)
+		for i, u := range res.Unmatched {
+			if i == maxUnmatched {
+				fmt.Fprintf(os.Stderr, "  ... %d more\n", len(res.Unmatched)-i)
+				break
+			}
+			side := "replayed only"
+			if u.Logged {
+				side = "logged only  "
+			}
+			fmt.Fprintf(os.Stderr, "  %s %s %-13s %s\n", side, time.Unix(u.Unix, 0).UTC().Format(time.RFC3339), u.Event, u.ID)
+		}
 	}
 	for _, reason := range res.Incomplete {
 		fmt.Fprintf(os.Stderr, "incomplete: %s\n", reason)
 	}
 }
+
+// maxUnmatched is how many unmatched transitions --compare lists.
+const maxUnmatched = 200
 
 func parseTime(s string) (time.Time, error) {
 	if s == "" {

@@ -43,6 +43,16 @@ type ModifierReplayResult struct {
 	Incomplete []string
 	Compared   int
 	Mismatched int
+	// Unmatched are the mismatched transitions, in time order: each a
+	// replayed one with no logged twin, or a logged one never replayed.
+	Unmatched []ModifierReplayUnmatched
+}
+
+// ModifierReplayUnmatched is one transition the compare left unmatched.
+type ModifierReplayUnmatched struct {
+	Logged    bool // in the log, not replayed; else replayed, not in the log
+	Unix      int64
+	Event, ID string
 }
 
 // modReplayTolerance is how far apart in event time a replayed transition and
@@ -330,7 +340,8 @@ func StreamModifierLog(files []string, opt ModifierReplayOptions, compare bool, 
 		return nil, r.err
 	}
 	if compare {
-		res.Compared, res.Mismatched = compareModifierRows(r.replayed, sc.logged)
+		res.Compared, res.Unmatched = compareModifierRows(r.replayed, sc.logged)
+		res.Mismatched = len(res.Unmatched)
 	}
 	return res, nil
 }
@@ -458,8 +469,9 @@ func (r *modReplay) add(row *deriveEventsModifierRow) {
 
 // compareModifierRows matches each replayed transition to an unused logged
 // one with the same id and event within modReplayTolerance of event time. It
-// returns the matches and the replayed and logged transitions left over.
-func compareModifierRows(replayed, logged []modReplayTr) (compared, mismatched int) {
+// returns the matches and the replayed and logged transitions left over, in
+// time order.
+func compareModifierRows(replayed, logged []modReplayTr) (compared int, unmatched []ModifierReplayUnmatched) {
 	// Logged transitions by (id, event), in log order.
 	type key struct{ id, event string }
 	byKey := make(map[key][]int)
@@ -480,18 +492,19 @@ func compareModifierRows(replayed, logged []modReplayTr) (compared, mismatched i
 			}
 		}
 		if best < 0 {
-			mismatched++
+			unmatched = append(unmatched, ModifierReplayUnmatched{false, row.unix, row.event, row.id})
 			continue
 		}
 		used[best] = true
 		compared++
 	}
-	for i := range logged {
+	for i, l := range logged {
 		if !used[i] {
-			mismatched++
+			unmatched = append(unmatched, ModifierReplayUnmatched{true, l.unix, l.event, l.id})
 		}
 	}
-	return compared, mismatched
+	slices.SortStableFunc(unmatched, func(a, b ModifierReplayUnmatched) int { return cmp.Compare(a.Unix, b.Unix) })
+	return compared, unmatched
 }
 
 // modifierEventFromRow is the learner's event for a check or deviation row,

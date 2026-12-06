@@ -464,3 +464,44 @@ func mustRead(t *testing.T, p string) []byte {
 	}
 	return data
 }
+
+// A logged transition the replay does not reproduce, and a replayed one the
+// log lacks, are both listed.
+func TestModReplayListsUnmatched(t *testing.T) {
+	dir := simulateModifierLog(t, "all")
+	f := replayFiles(t, dir)[0]
+	var kept []string
+	removed := ""
+	for _, line := range strings.Split(string(mustRead(t, f)), "\n") {
+		if removed == "" && strings.Contains(line, `"event":"confirmed"`) {
+			removed = line
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if removed == "" {
+		t.Fatal("no confirmed row in the simulated log")
+	}
+	var row deriveEventsModifierRow
+	if err := json.Unmarshal([]byte(removed), &row); err != nil {
+		t.Fatal(err)
+	}
+	// The same transition, logged an hour away: unmatched both ways.
+	row.EventTs += 3600
+	moved, _ := json.Marshal(row)
+	p := filepath.Join(dir, "unmatched.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(append(kept, string(moved)), "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ReplayModifierLog([]string{p}, ModifierReplayOptions{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ModifierReplayUnmatched{
+		{false, row.EventTs - 3600, "confirmed", row.ID},
+		{true, row.EventTs, "confirmed", row.ID},
+	}
+	if res.Mismatched != 2 || !slices.Equal(res.Unmatched, want) {
+		t.Fatalf("mismatched %d unmatched %+v, want %+v", res.Mismatched, res.Unmatched, want)
+	}
+}
