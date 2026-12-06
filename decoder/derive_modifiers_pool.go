@@ -314,17 +314,20 @@ func (l *modifierLearner) poolSlot(ev modifierEvent, slot string, size uint8, id
 
 // endGrowthPins ends the confirmed pins of stale slot st whose moves the
 // growth explains: with the pinned ring full, every pinned roll lands past
-// the pool under the inferred size, one move per index (the pinned-ring
-// rule). A pin flagged by the ordinary path is checked when the slot turns
-// stale and on each pinned encounter after; a real pin's rolls are
-// unrelated to M.
+// the pool under the inferred size, and the pinned and out-of-pool rings
+// share one move per index (the pinned-ring rule). A real pin's move then
+// collides with the appended move the out-of-pool ring shows at the same
+// index; a false pin's move is that appended move. A slot flagged by the
+// ordinary path is checked when it turns stale and on each pinned
+// encounter after.
 func (l *modifierLearner) endGrowthPins(st *modPoolState, key modPoolKey, form int32, now time.Time,
 	out []modifierTransition) []modifierTransition {
 	if st.nPinRing < modPoolRing {
 		return out
 	}
 	var at [modPoolMaxGrowth]int32
-	if !st.landBeyond(st.pinRing[:st.nPinRing], int32(st.M), &at) {
+	if !st.landBeyond(st.outRing[:st.nOutRing], int32(st.M), &at) ||
+		!st.landBeyond(st.pinRing[:st.nPinRing], int32(st.M), &at) {
 		return out
 	}
 	for i := len(l.activeTracks) - 1; i >= 0; i-- {

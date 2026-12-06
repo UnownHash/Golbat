@@ -702,8 +702,11 @@ core colour, and both draw from the species' pool. Checks carry it as
   (`TestPoolRealPinNotStaleViaPinnedRing`). While a slot is stale, by
   either path, a confirmed out-of-pool pin of it ends the same way (reason
   `stale_pool`) once its pinned ring is full and every pinned roll lands at
-  an index >= N under the inferred M, one move per index; this is checked
-  when the slot turns stale and on each later pinned encounter.
+  an index >= N under the inferred M, with one move per index across the
+  pinned and out-of-pool rings (a real pin's move collides with the
+  appended move the out-of-pool ring shows at that index; a false pin's is
+  that move); this is checked when the slot turns stale and on each later
+  pinned encounter.
 - **Action.** While stale, the derive path leaves that slot empty for that
   species and pool (any form sharing it, any zone, either walk, including a
   Ditto's disguise moves), unless a confirmed, unpaused move pin covers the

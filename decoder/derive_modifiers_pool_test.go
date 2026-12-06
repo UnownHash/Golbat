@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -825,17 +826,21 @@ func TestPoolFalsePinEndedAfterStale(t *testing.T) {
 		t.Fatalf("pin ended with %d pinned rolls, want %d", st.nPinRing, modPoolRing)
 	}
 
-	for seed := range uint64(20) {
-		l := newTracingLearner()
-		confirmChargedPin(t, l, 494, modT0)
-		p := newPoolGen(300+seed, modSlotCharged, 3, 4)
-		p.weak, p.pinEvery, p.pin, p.pinIdx = true, 3, 494, modIdxOut
-		poolRun(l, p, modT0.Add(time.Second), 300, modWideCells(10))
-		if !l.poolStale(959, 3272, modSlotCharged) {
-			t.Fatalf("seed %d: not stale", seed)
-		}
-		if m := strongPin(t, l); m.Status != modConfirmed {
-			t.Fatalf("seed %d: real pin %v", seed, m.Status)
+	for _, c := range []struct{ n, g int32 }{{1, 3}, {1, 5}, {2, 6}, {3, 4}} {
+		for seed := range uint64(20) {
+			l := newTracingLearner()
+			confirmChargedPin(t, l, 494, modT0)
+			p := newPoolGen(300+seed, modSlotCharged, c.n, c.g)
+			p.weak, p.pinEvery, p.pin, p.pinIdx = true, 3, 494, modIdxOut
+			poolRun(l, p, modT0.Add(time.Second), 300, modWideCells(10))
+			if !l.poolStale(959, 3272, modSlotCharged) {
+				t.Fatalf("%d→%d seed %d: not stale", c.n, c.g, seed)
+			}
+			if !slices.ContainsFunc(l.active(), func(m *derivationModifier) bool {
+				return m.Type == modMovePin && m.Effect.Move == 494 && m.Scope.Strong && m.Status == modConfirmed
+			}) {
+				t.Fatalf("%d→%d seed %d: the real pin was ended", c.n, c.g, seed)
+			}
 		}
 	}
 }
