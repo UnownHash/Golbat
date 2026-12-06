@@ -13,8 +13,9 @@
 delays, and by dimension the first encounters whose published value was
 correct, wrong or withheld, and those showing the effect while it was not
 applied (missed). Stale move pools (`pool_stale` to `pool_cleared`) are
-reported the same way on their slot, without missed or delays. Attribution
-and classification are in verify()'s docstring.
+reported the same way on their slot, without missed or delays; a pool flagged
+again after it cleared is a new entry (`<id>#2`, ...). Attribution and
+classification are in verify()'s docstring.
 
 Inputs are the files golbat writes with derivation events logging on
 (dir/derive-events-YYYY-MM-DD.jsonl[.gz], dir from [derivation_events]): JSON
@@ -1271,15 +1272,24 @@ def _mod_key(scope: dict, zone: str) -> tuple:
 
 
 def _pool_key(pokemon_id, form) -> tuple:
-    """A stale pool's key: species and form only (any zone, any strong)."""
+    """A stale pool's key: species and pool form only (any zone, any
+    strong)."""
     return ("pool", pokemon_id, form)
+
+
+def _row_pool_key(rec: dict) -> tuple:
+    """A row's stale pool key: its pool identity (pool_form, the form whose
+    masterfile entry supplied the pools, else 0); a row from before
+    pool_form was logged falls back to its form."""
+    return _pool_key(rec.get("pokemon_id"),
+                     rec.get("pool_form", rec.get("form")))
 
 
 def _row_keys(rec: dict) -> tuple:
     zone, strong = rec.get("zone", ""), bool(rec.get("strong"))
     return ((rec.get("pokemon_id"), rec.get("form"), strong, zone),
             ("all_strong", strong, zone),
-            _pool_key(rec.get("pokemon_id"), rec.get("form")))
+            _row_pool_key(rec))
 
 
 def verify(records: Iterator[dict]) -> VerifyReport:
@@ -1322,9 +1332,13 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
     (the pause is what withholds).
 
     A stale pool (type stale_pool, from pool_stale to pool_cleared) covers
-    every first encounter of its species and form, any zone and any strong,
-    on its slot: published move absent withheld, != observed wrong, else
-    correct. It has no missed and no delays."""
+    every first encounter of its species and pool form (the row's
+    pool_form; a row without one, its form), any zone and any strong, on
+    its slot: published move absent withheld, != observed wrong, else
+    correct; a row with no observed move on the slot is not counted. It has
+    no missed and no delays, and a move pin's effect shown on a slot a stale
+    pool withholds at the time is not counted missed. A pool_stale of an id
+    whose previous episode ended starts a new entry, `<id>#2`, `#3`, ..."""
     rep = VerifyReport()
     trans = []  # (event_ts, seq, rec)
     dropped = ev_dropped = lines_dropped = trace_dropped = 0
@@ -1332,10 +1346,21 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
     window_s = Params().window
     start_params = None  # the first start row's params
     active: dict = {}    # id -> a row of it, for modifiers not yet ended
+    # A stale pool's id names its day: a second pool_stale of an id whose
+    # episode ended is a new entry, id#2, #3, ...
+    pool_eps: dict = {}  # logged id -> episodes so far
+    pool_cur: dict = {}  # logged id -> its current entry's id
     for seq, rec in enumerate(trace):
         t = _ev_ts(rec)
         seen_modifier = True
         ev = rec.get("event")
+        if ev in ("pool_stale", "pool_cleared") and rec.get("id"):
+            lid = rec["id"]
+            if ev == "pool_stale" and pool_cur.get(lid) not in active:
+                n = pool_eps[lid] = pool_eps.get(lid, 0) + 1
+                pool_cur[lid] = lid if n == 1 else f"{lid}#{n}"
+            if pool_cur.get(lid, lid) != lid:
+                rec = dict(rec, id=pool_cur[lid])
         if ev == "start":
             if start_params is None:
                 start_params = rec.get("params") or {}
@@ -1437,6 +1462,14 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
         key = (_pool_key(m.scope.get("pokemon_id"), m.scope.get("form"))
                if m.type == STALE_POOL else _mod_key(m.scope, m.zone))
         by_key.setdefault(key, []).append(m)
+
+    def pool_withholds(rec: dict, dim: str, t: int) -> bool:
+        """Whether a stale pool of the row's species, pool form and slot dim
+        is active at t: it withholds the slot, so a pin's effect shown then
+        is not the pin's miss."""
+        return any(o.type == STALE_POOL and _mod_dim(o) == dim
+                   and hist[o.id].at(t)[0] == "confirmed"
+                   for o in by_key.get(_row_pool_key(rec), ()))
     eps_of: dict = {}
     for ep in episodes:
         eps_of.setdefault(ep[0].id, []).append(ep)
@@ -1481,13 +1514,18 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
                 if status == "confirmed" and "published" in rec:
                     c = m.dimensions[_mod_dim(m)]
                     pubv, obs, _ = _values(_mod_dim(m), rec)
-                    c["withheld" if pubv == 0 else
-                      "wrong" if pubv != obs else "correct"] += 1
+                    if obs:  # an unreported move says nothing
+                        c["withheld" if pubv == 0 else
+                          "wrong" if pubv != obs else "correct"] += 1
                 continue
+            # A move pin's effect shown on a slot a stale pool withholds is
+            # the pool's (withheld), not the pin's miss.
+            pool_held = (m.effect.get("type") == "move_pin"
+                         and pool_withholds(rec, _effect_dim(m.effect), t))
             if status == "ended":
                 # Past the end: nothing applies; an effect shown is missed
                 # unless another modifier of it is active.
-                if _shows_effect(m.effect, rec) and not any(
+                if _shows_effect(m.effect, rec) and not pool_held and not any(
                         hist[o.id].at(t)[0] in ("candidate", "confirmed")
                         for o in same_of[m.id]):
                     m.dimensions[_effect_dim(m.effect)]["missed"] += 1
@@ -1517,7 +1555,7 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
                 if covered and paused and rec.get("published") \
                         and pubv == 0:
                     c["withheld"] += 1
-                else:
+                elif not pool_held:
                     c["missed"] += 1
     if seen_check is None:
         seen_check = any_check

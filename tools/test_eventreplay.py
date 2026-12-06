@@ -1321,6 +1321,88 @@ class VerifyTest(unittest.TestCase):
         eventreplay.print_verify(rep, out)
         self.assertIn("ended reason=restart", out.getvalue())
 
+    def test_verify_stale_pool_keys_on_pool_form(self):
+        # The pool's scope form is its pool identity: a form without its own
+        # pool (pool_form 0) counts, a form with its own does not, and a
+        # row from before pool_form was logged falls back to its form.
+        recs = [self.prow(T0, "pool_stale"),
+                dict(self.pool_chk(T0 + 100, 0, 251), form=7, pool_form=0),
+                dict(self.pool_chk(T0 + 110, 0, 251), form=7, pool_form=7),
+                self.pool_chk(T0 + 120, 250, 251)]
+        d = self.rep(recs).modifiers[self.POOL_ID].dimensions["quick"]
+        self.assertEqual((d["withheld"], d["wrong"]), (1, 1))
+
+    def pin_row(self, ts, event, **kw):
+        """A move pin of 185/0 quick=251 (not strong) in ZONE."""
+        r = {"kind": "modifier", "ts": ts, "event_ts": ts, "event": event,
+             "id": "2025-11-15-move_pin-185-0-quick-251", "type": "move_pin",
+             "scope": {"pokemon_id": 185, "form": 0},
+             "effect": {"type": "move_pin", "slot": "quick", "move": 251},
+             "zone": ZONE, "zone_wide": False, "paused": False}
+        r.update(kw)
+        return r
+
+    def test_verify_stale_pool_withheld_not_pin_missed(self):
+        # A candidate the stale pool ended, and its withheld encounters:
+        # withheld by the pool, not missed by the pin.
+        pin_id = "2025-11-15-move_pin-185-0-quick-251"
+        for ended in (True, False):
+            recs = [self.pin_row(T0, "candidate"),
+                    self.prow(T0 + 50, "pool_stale")]
+            if ended:
+                recs.append(self.pin_row(T0 + 50, "ended",
+                                         reason="stale_pool"))
+            recs += [self.pool_chk(T0 + 200 + i, 0, 251) for i in range(3)]
+            rep = self.rep(recs)
+            self.assertEqual(rep.modifiers[pin_id].dimensions["quick"]
+                             ["missed"], 0, f"ended={ended}")
+            self.assertEqual(rep.modifiers[self.POOL_ID].dimensions["quick"]
+                             ["withheld"], 3, f"ended={ended}")
+        # Past the pool's clear, a shown effect is missed again.
+        recs = [self.pin_row(T0, "candidate"),
+                self.prow(T0 + 50, "pool_stale"),
+                self.pin_row(T0 + 50, "ended", reason="stale_pool"),
+                self.prow(T0 + 60, "pool_cleared", reason="reload"),
+                self.pool_chk(T0 + 200, 0, 251)]
+        self.assertEqual(self.rep(recs).modifiers[pin_id]
+                         .dimensions["quick"]["missed"], 1)
+
+    def test_verify_stale_pool_episodes(self):
+        # A second pool_stale of the same id after a clear is its own entry.
+        recs = [self.prow(T0, "pool_stale"),
+                self.pool_chk(T0 + 100, 0, 251),
+                self.prow(T0 + 200, "pool_cleared", reason="expired"),
+                self.prow(T0 + 300, "pool_stale",
+                          effect={"slot": "quick", "pool_size": 3,
+                                  "inferred_size": 4}),
+                self.pool_chk(T0 + 400, 250, 251),
+                self.pool_chk(T0 + 410, 251, 251),
+                self.prow(T0 + 500, "pool_cleared", reason="reload")]
+        rep = self.rep(recs)
+        first, second = (rep.modifiers[self.POOL_ID],
+                         rep.modifiers[self.POOL_ID + "#2"])
+        self.assertEqual(first.effect["inferred_size"], 3)
+        self.assertEqual(second.effect["inferred_size"], 4)
+        self.assertEqual([e["event"] for e in first.timeline],
+                         ["pool_stale", "pool_cleared"])
+        self.assertEqual([(e["event"], e.get("reason"))
+                          for e in second.timeline],
+                         [("pool_stale", None), ("pool_cleared", "reload")])
+        self.assertEqual(first.dimensions["quick"],
+                         {"correct": 0, "wrong": 0, "withheld": 1,
+                          "missed": 0})
+        self.assertEqual(second.dimensions["quick"],
+                         {"correct": 1, "wrong": 1, "withheld": 0,
+                          "missed": 0})
+
+    def test_verify_stale_pool_skips_unreported_move(self):
+        recs = [self.prow(T0, "pool_stale"),
+                self.pool_chk(T0 + 100, 0, 0),
+                self.pool_chk(T0 + 110, 250, 0)]
+        d = self.rep(recs).modifiers[self.POOL_ID].dimensions["quick"]
+        self.assertEqual(d, {"correct": 0, "wrong": 0, "withheld": 0,
+                             "missed": 0})
+
     def test_print_verify_collapses_cells_and_totals(self):
         recs = confirmed_trace() + [
             mrow(T0 + 110, "excluded", cell="a"),
