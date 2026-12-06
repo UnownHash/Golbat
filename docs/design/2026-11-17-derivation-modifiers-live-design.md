@@ -664,15 +664,19 @@ the same everywhere.
   observed move is the move of a confirmed move pin for this species, form
   and slot (any zone) is left out: the pin explains it.
 - **Stale.** At least 3 distinct cells with an out-of-pool move, at least 8
-  ring entries, some M in N+1..N+4 with `nextInt(M) = index` for every entry
-  and `nextInt(M) >= N` for every roll in a second ring of the last 16
+  ring entries, and some M in N+1..N+4 with `nextInt(M) = index` for every
+  entry and `nextInt(M) >= N` for every roll in a second ring of the last 16
   out-of-pool encounters (kept from the track's opening, with the same
-  confirmed-pin exclusion: an appended move lands past the old pool), and,
-  for N >= 2, `nextInt(N) = index` for at most half of the in-pool entries.
-  The half rule is skipped for a 1-move pool, whose in-pool entries always
-  fit N (the 2026-12-01 update grew 771 quick from 1 to 2); there the
-  out-of-pool rolls are what tell a grown pool from an event pin. The
-  smallest such M is recorded as the inferred size.
+  confirmed-pin exclusion: an appended move lands past the old pool); and
+  either N >= 2 with `nextInt(N) = index` for at most half of the in-pool
+  entries, or that out-of-pool ring full (16 rolls). The full ring stands in
+  for the half rule where the half rule cannot hold: a 1-move pool's
+  in-pool entries always fit N (the 2026-12-01 update grew 771 quick from 1
+  to 2), as do all of a pool grown from N to 2N with neither a power of two
+  (3 to 6); and it keeps a partial out-of-pool pin on a 1-move pool, whose
+  pinned rolls are random, from flagging on a few lucky rolls. The smallest
+  such M is recorded as the inferred size. Only checks whose IVs agree count
+  as evidence: a mismatched walk's rolls are unrelated to the game's.
 - **Action.** While stale, the derive path leaves that slot empty for that
   species and form (any zone, either walk, including a Ditto's disguise
   moves), unless a confirmed, unpaused move pin covers the record's slot: the

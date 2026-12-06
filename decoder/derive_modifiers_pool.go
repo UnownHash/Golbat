@@ -22,9 +22,11 @@ import (
 // (roll, index in Golbat's pool), and a ring of the out-of-pool encounters'
 // rolls. The slot is stale when the out-of-pool moves are spread, the ring
 // is full enough, some larger size M explains every in-pool entry and puts
-// every out-of-pool roll at an index Golbat's pool lacks (>= N), and, for a
-// pool of two or more, Golbat's size explains at most half of the in-pool
-// entries (a 1-move pool's in-pool entries always fit it). Only encounters
+// every out-of-pool roll at an index Golbat's pool lacks (>= N), and either
+// Golbat's size (two or more) explains at most half of the in-pool entries,
+// or the out-of-pool ring is full. A 1-move pool's in-pool entries always
+// fit it, as do all of a pool grown from N to 2N (neither a power of two),
+// so those need the full out-of-pool ring. Only encounters
 // whose IVs agree are evidence: their walk, so their move rolls, are the
 // game's.
 
@@ -119,11 +121,14 @@ func (st *modPoolState) beyond(size int32) bool {
 
 // inferred is the smallest size in N+1..N+modPoolMaxGrowth that explains
 // every in-pool ring entry and puts every out-of-pool roll beyond Golbat's
-// pool, while (for N >= 2) N explains at most half of the in-pool entries,
-// with enough spread out-of-pool evidence; 0 when none.
+// pool, with enough spread out-of-pool evidence, when either N (two or more)
+// explains at most half of the in-pool entries or the out-of-pool ring is
+// full; 0 when none.
 func (st *modPoolState) inferred() uint8 {
-	if st.nOut < modPoolOutCells || st.nRing < modPoolMinRing ||
-		(st.N >= 2 && st.fits(int32(st.N))*2 > st.nRing) {
+	if st.nOut < modPoolOutCells || st.nRing < modPoolMinRing {
+		return 0
+	}
+	if st.nOutRing < modPoolRing && (st.N < 2 || st.fits(int32(st.N))*2 > st.nRing) {
 		return 0
 	}
 	for m := int32(st.N) + 1; m <= int32(st.N)+modPoolMaxGrowth; m++ {
