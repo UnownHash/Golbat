@@ -790,3 +790,52 @@ func TestStalePoolListDropsReloaded(t *testing.T) {
 		t.Fatalf("stale_pools %#v after both reloaded, want empty", got)
 	}
 }
+
+// A slot flagged by the ordinary path while a pin of its appended move is
+// confirmed: once 16 pinned rolls all land past the pool under the inferred
+// size, one move per index, the pin ends (stale_pool). A real out-of-pool
+// pin on a stale slot is never ended.
+func TestPoolFalsePinEndedAfterStale(t *testing.T) {
+	l := newTracingLearner()
+	confirmChargedPin(t, l, 901, modT0)
+	p := newPoolGen(31, modSlotCharged, 3, 4)
+	p.weak = true
+	cells := modWideCells(5)
+	pinnedAtFlag := -1
+	var ended []*derivationModifier
+	for i := 0; i < 400 && len(ended) == 0; i++ {
+		ev, _ := p.next(modT0.Add(time.Duration(i+1)*5*time.Second), cells[i%len(cells)])
+		for _, tr := range l.feed(ev, modZone) {
+			if tr.State == modEnded && tr.Mod.Scope.Strong && tr.Mod.Effect.Move == 901 {
+				ended = append(ended, tr.Mod)
+			}
+		}
+		if st := l.pools[modPoolKey{959, 3272, modSlotCharged}]; pinnedAtFlag < 0 && st != nil && st.stale {
+			pinnedAtFlag = st.nPinRing
+		}
+	}
+	if pinnedAtFlag < 0 || pinnedAtFlag >= modPoolRing {
+		t.Fatalf("pinned rolls when flagged = %d, want the ordinary path first (< %d)", pinnedAtFlag, modPoolRing)
+	}
+	staleRow(t, l, modSlotCharged, 3, 4)
+	if len(ended) != 1 || ended[0].EndReason != "stale_pool" {
+		t.Fatalf("pin ended %+v, want once with reason stale_pool", ended)
+	}
+	if st := l.pools[modPoolKey{959, 3272, modSlotCharged}]; st.nPinRing != modPoolRing {
+		t.Fatalf("pin ended with %d pinned rolls, want %d", st.nPinRing, modPoolRing)
+	}
+
+	for seed := range uint64(20) {
+		l := newTracingLearner()
+		confirmChargedPin(t, l, 494, modT0)
+		p := newPoolGen(300+seed, modSlotCharged, 3, 4)
+		p.weak, p.pinEvery, p.pin, p.pinIdx = true, 3, 494, modIdxOut
+		poolRun(l, p, modT0.Add(time.Second), 300, modWideCells(10))
+		if !l.poolStale(959, 3272, modSlotCharged) {
+			t.Fatalf("seed %d: not stale", seed)
+		}
+		if m := strongPin(t, l); m.Status != modConfirmed {
+			t.Fatalf("seed %d: real pin %v", seed, m.Status)
+		}
+	}
+}

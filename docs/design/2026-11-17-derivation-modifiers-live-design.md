@@ -699,13 +699,17 @@ core colour, and both draw from the species' pool. Checks carry it as
   probability ((M − N)/M)^16, and the 8 or more in-pool entries, which a
   real pin leaves at size N, fit M only by chance (1/M each in the modulo
   case), so a real pin is ended this way with negligible probability
-  (`TestPoolRealPinNotStaleViaPinnedRing`).
+  (`TestPoolRealPinNotStaleViaPinnedRing`). While a slot is stale, by
+  either path, a confirmed out-of-pool pin of it ends the same way (reason
+  `stale_pool`) once its pinned ring is full and every pinned roll lands at
+  an index >= N under the inferred M, one move per index; this is checked
+  when the slot turns stale and on each later pinned encounter.
 - **Action.** While stale, the derive path leaves that slot empty for that
   species and pool (any form sharing it, any zone, either walk, including a
   Ditto's disguise moves), unless a confirmed, unpaused move pin covers the
   record's slot: the pin wins. The learner opens no move-pin candidate for a
   stale slot and ends its open candidates for it (reason `stale_pool`). A
-  confirmed pin is left alone, except by the false-pin path above.
+  confirmed pin is left alone, except as false-pin rules above end it.
 - **Clear.** An input whose pool size for the slot differs from N (the
   masterfile changed) clears it (reason `reload`); the derive path also
   ignores an entry whose N differs from the pool it resolved, and the API

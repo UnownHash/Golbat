@@ -36,7 +36,9 @@ import (
 // its rolls follow the grown size, so a full pinned ring whose rolls (with
 // the out-of-pool ring's) all land past the pool under the smallest M that
 // explains the in-pool entries flags the slot too and ends the pin. A real
-// pin's rolls are unrelated to M. Only encounters whose IVs agree are
+// pin's rolls are unrelated to M. A slot flagged by the ordinary path ends
+// such a pin by the same rule once its pinned ring fills. Only encounters
+// whose IVs agree are
 // evidence: their walk, so their move rolls, are the game's. A stale flag
 // is never withdrawn by later evidence: it clears on a reload or expiry.
 
@@ -275,6 +277,9 @@ func (l *modifierLearner) poolSlot(ev modifierEvent, slot string, size uint8, id
 		st.push(roll, idx)
 	}
 	if st.stale {
+		if pinned {
+			out = l.endGrowthPins(st, key, ev.Form, now, out)
+		}
 		return out
 	}
 	m, viaPin := st.inferred()
@@ -298,6 +303,34 @@ func (l *modifierLearner) poolSlot(ev modifierEvent, slot string, size uint8, id
 			continue
 		}
 		if mod.Status == modCandidate || (viaPin && mod.Status == modConfirmed && st.pinnedHas(mod.Effect.Move)) {
+			out = append(out, l.end(t, now, "stale_pool"))
+		}
+	}
+	if !viaPin {
+		out = l.endGrowthPins(st, key, ev.Form, now, out)
+	}
+	return out
+}
+
+// endGrowthPins ends the confirmed pins of stale slot st whose moves the
+// growth explains: with the pinned ring full, every pinned roll lands past
+// the pool under the inferred size, one move per index (the pinned-ring
+// rule). A pin flagged by the ordinary path is checked when the slot turns
+// stale and on each pinned encounter after; a real pin's rolls are
+// unrelated to M.
+func (l *modifierLearner) endGrowthPins(st *modPoolState, key modPoolKey, form int32, now time.Time,
+	out []modifierTransition) []modifierTransition {
+	if st.nPinRing < modPoolRing {
+		return out
+	}
+	var at [modPoolMaxGrowth]int32
+	if !st.landBeyond(st.pinRing[:st.nPinRing], int32(st.M), &at) {
+		return out
+	}
+	for i := len(l.activeTracks) - 1; i >= 0; i-- {
+		t := l.activeTracks[i]
+		if mod := t.mod; mod.Type == modMovePin && mod.Status == modConfirmed && mod.Effect.Slot == key.Slot &&
+			t.samePool(key, form) && st.pinnedHas(mod.Effect.Move) {
 			out = append(out, l.end(t, now, "stale_pool"))
 		}
 	}
