@@ -115,7 +115,7 @@
 - Consumes: Task 2's `stalePools()`, `modPoolKey`.
 - Produces:
   - `var staleMovePoolIndex atomic.Pointer[map[modPoolKey]uint8]` (value: N; nil = none), stored by `publish` from `stalePools()` whenever the stale set changes.
-  - `func staleMovePool(pokemonID, form int32, slot modSlot, poolSize int) bool` — true when an entry exists and its N equals `poolSize`.
+  - `func staleMovePool(pokemonID, form int32, slot string, poolSize int) bool` — true when an entry exists and its N equals `poolSize`.
   - API: `/api/derivation/modifiers` response gains `stale_pools: [{"pokemon_id", "form", "slot", "pool_size", "inferred_size", "since" (RFC 3339), "evidence": {"in_pool", "out_of_pool_cells"}}]` (empty array when none or learner off).
 
 - [ ] **Step 1: Write the failing tests**
