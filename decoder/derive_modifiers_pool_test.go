@@ -412,18 +412,57 @@ func TestPoolStaleLookupNoAllocs(t *testing.T) {
 	}
 }
 
-// A ring that Golbat's size explains for more than half its entries is not
-// stale, even when a larger size explains every entry too.
+// A ring that Golbat's size (two or more) explains for more than half its
+// entries is not stale, even when a larger size explains every entry too.
 func TestPoolNFitsHalfNotStale(t *testing.T) {
-	st := &modPoolState{N: 1, nOut: modPoolOutCells}
+	st := &modPoolState{N: 2, nOut: modPoolOutCells}
 	for i := range modPoolRing {
-		st.push(int32(i)*1000, 0) // rolls < 2^30: index 0 at sizes 1 and 2
+		st.push(int32(i)*1000, 0)         // rolls < 2^29: index 0 at sizes 2 and 4
+		st.pushOut(1<<30 + int32(i)*1000) // index 2 at size 4: beyond the pool
 	}
-	if st.fits(2) != modPoolRing {
-		t.Fatal("setup: size 2 should explain every entry")
+	if st.fits(4) != modPoolRing || !st.beyond(4) {
+		t.Fatal("setup: size 4 should explain every entry")
 	}
 	if m := st.inferred(); m != 0 {
 		t.Fatalf("inferred %d, want none", m)
+	}
+}
+
+// An out-of-pool roll that a candidate size puts inside Golbat's pool
+// rules that size out: the next size that also explains it is chosen.
+func TestPoolOutOfPoolRollMustLandBeyond(t *testing.T) {
+	st := &modPoolState{N: 3, nOut: modPoolOutCells}
+	for i := range modPoolRing {
+		// index 0 at sizes 4 ((4r)>>31) and 5 (r % 5), but not 3 (r % 3 = 1)
+		st.push(10+15*int32(i), 0)
+	}
+	st.pushOut(1 << 30) // index 2 at size 4 (inside the pool), 4 at size 5
+	if st.fits(3) != 0 || st.fits(4) != modPoolRing || st.fits(5) != modPoolRing || st.beyond(4) || !st.beyond(5) {
+		t.Fatal("setup")
+	}
+	if m := st.inferred(); m != 5 {
+		t.Fatalf("inferred %d, want 5", m)
+	}
+}
+
+// A 1-move pool grown to 2 (2026-12-01: 771 quick) flags: its in-pool
+// entries always fit size 1, so the half rule does not apply.
+func TestPoolSizeOneStale(t *testing.T) {
+	l := newTracingLearner()
+	poolRun(l, newPoolGen(11, modSlotQuick, 1, 2), modT0, 60, modWideCells(5))
+	staleRow(t, l, modSlotQuick, 1, 2)
+}
+
+// A 1-move pool with an event pin of an out-of-pool move never flags: the
+// pinned rolls are random, so no size puts them all beyond the pool, and the
+// kept moves' rolls do not all fit a larger size.
+func TestPoolSizeOnePinNotStale(t *testing.T) {
+	l := newTracingLearner()
+	p := newPoolGen(12, modSlotQuick, 1, 1)
+	p.pinEvery, p.pin, p.pinIdx = 3, 999, modIdxOut
+	poolRun(l, p, modT0, 200, modWideCells(10))
+	if l.poolStale(959, 3272, modSlotQuick) || len(poolTraces(l.takeTrace(), modTracePoolStale)) != 0 {
+		t.Fatal("an out-of-pool pin flagged a 1-move pool")
 	}
 }
 

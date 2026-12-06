@@ -19,9 +19,12 @@ import (
 // (never zone or strong: a masterfile is global), an evidence track opens at
 // the first observed move outside Golbat's pool. It keeps the distinct cells
 // of out-of-pool moves and a ring of the in-pool encounters seen since, as
-// (roll, index in Golbat's pool). The slot is stale when the out-of-pool
-// moves are spread, the ring is full enough, some larger size explains every
-// ring entry and Golbat's size explains at most half of them. Only encounters
+// (roll, index in Golbat's pool), and a ring of the out-of-pool encounters'
+// rolls. The slot is stale when the out-of-pool moves are spread, the ring
+// is full enough, some larger size M explains every in-pool entry and puts
+// every out-of-pool roll at an index Golbat's pool lacks (>= N), and, for a
+// pool of two or more, Golbat's size explains at most half of the in-pool
+// entries (a 1-move pool's in-pool entries always fit it). Only encounters
 // whose IVs agree are evidence: their walk, so their move rolls, are the
 // game's.
 
@@ -29,8 +32,9 @@ const (
 	// modPoolOutCells is the distinct cells with an out-of-pool move a stale
 	// pool needs (and the most a track keeps).
 	modPoolOutCells = 3
-	// modPoolRing is the in-pool encounters a track keeps; modPoolMinRing the
-	// fewest a stale verdict needs.
+	// modPoolRing is the in-pool encounters a track keeps (and the
+	// out-of-pool rolls); modPoolMinRing the fewest in-pool entries a stale
+	// verdict needs.
 	modPoolRing    = 16
 	modPoolMinRing = 8
 	// modPoolMaxGrowth is the most moves an update is assumed to append: the
@@ -66,6 +70,9 @@ type modPoolState struct {
 	nOut           int
 	ring           [modPoolRing]modPoolEntry
 	nRing, head    int
+	// outRing holds the rolls of the latest out-of-pool encounters.
+	outRing           [modPoolRing]int32
+	nOutRing, outHead int
 }
 
 // modPoolSnapshot is a stale pool as the runtime publishes it.
@@ -99,15 +106,28 @@ func (st *modPoolState) fits(size int32) int {
 	return n
 }
 
+// beyond reports whether size puts every out-of-pool roll at an index
+// Golbat's pool lacks (>= N).
+func (st *modPoolState) beyond(size int32) bool {
+	for _, roll := range st.outRing[:st.nOutRing] {
+		if encounter.IndexFor(roll, size) < int32(st.N) {
+			return false
+		}
+	}
+	return true
+}
+
 // inferred is the smallest size in N+1..N+modPoolMaxGrowth that explains
-// every ring entry while N explains at most half of them, with enough
-// spread out-of-pool evidence; 0 when none.
+// every in-pool ring entry and puts every out-of-pool roll beyond Golbat's
+// pool, while (for N >= 2) N explains at most half of the in-pool entries,
+// with enough spread out-of-pool evidence; 0 when none.
 func (st *modPoolState) inferred() uint8 {
-	if st.nOut < modPoolOutCells || st.nRing < modPoolMinRing || st.fits(int32(st.N))*2 > st.nRing {
+	if st.nOut < modPoolOutCells || st.nRing < modPoolMinRing ||
+		(st.N >= 2 && st.fits(int32(st.N))*2 > st.nRing) {
 		return 0
 	}
 	for m := int32(st.N) + 1; m <= int32(st.N)+modPoolMaxGrowth; m++ {
-		if st.fits(m) == st.nRing {
+		if st.fits(m) == st.nRing && st.beyond(m) {
 			return uint8(m)
 		}
 	}
@@ -118,6 +138,12 @@ func (st *modPoolState) push(roll int32, idx int8) {
 	st.ring[st.head] = modPoolEntry{roll, idx}
 	st.head = (st.head + 1) % modPoolRing
 	st.nRing = min(st.nRing+1, modPoolRing)
+}
+
+func (st *modPoolState) pushOut(roll int32) {
+	st.outRing[st.outHead] = roll
+	st.outHead = (st.outHead + 1) % modPoolRing
+	st.nOutRing = min(st.nOutRing+1, modPoolRing)
 }
 
 func (st *modPoolState) addCell(cell s2.CellID) {
@@ -162,6 +188,7 @@ func (l *modifierLearner) poolSlot(ev modifierEvent, slot string, size uint8, id
 			l.pools[key] = st
 		}
 		st.addCell(ev.Cell)
+		st.pushOut(roll)
 		st.lastOut = max(st.lastOut, ev.Unix)
 	} else {
 		if st == nil {

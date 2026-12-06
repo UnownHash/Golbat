@@ -664,9 +664,15 @@ the same everywhere.
   observed move is the move of a confirmed move pin for this species, form
   and slot (any zone) is left out: the pin explains it.
 - **Stale.** At least 3 distinct cells with an out-of-pool move, at least 8
-  ring entries, some M in N+1..N+4 with `nextInt(M) = index` for every entry,
-  and `nextInt(N) = index` for at most half of them. The smallest such M is
-  recorded as the inferred size.
+  ring entries, some M in N+1..N+4 with `nextInt(M) = index` for every entry
+  and `nextInt(M) >= N` for every roll in a second ring of the last 16
+  out-of-pool encounters (kept from the track's opening, with the same
+  confirmed-pin exclusion: an appended move lands past the old pool), and,
+  for N >= 2, `nextInt(N) = index` for at most half of the in-pool entries.
+  The half rule is skipped for a 1-move pool, whose in-pool entries always
+  fit N (the 2026-12-01 update grew 771 quick from 1 to 2); there the
+  out-of-pool rolls are what tell a grown pool from an event pin. The
+  smallest such M is recorded as the inferred size.
 - **Action.** While stale, the derive path leaves that slot empty for that
   species and form (any zone, either walk, including a Ditto's disguise
   moves), unless a confirmed, unpaused move pin covers the record's slot: the
