@@ -620,3 +620,76 @@ live worker now sweeps at whole minutes of wall time (a timer re-aligned at
 every sweep, which also follows a stepped clock), so a replay sweeps when it
 did. For logs written before, `modreplay -sweep-phase 47s` sweeps at that
 second past each minute (the second the live run's unconfirmed ends fall on).
+
+## 13. Stale move pools (2026-12-06)
+
+**The case.** On 2026-12-01 at about 21:00 UTC a game update appended moves
+to 29 species' pools (e.g. 667 charged gained 125, 185 quick gained 207, 125
+quick gained 208 and charged 28 and 251). The default masterfile
+(WatWowMap/Masterfile-Generator, `master-latest-golbat.json`) caught up at
+2026-12-02 11:01 (commit `a560b88`, parent version `f39db03` of 11-17);
+Golbat's hourly refresh installed it at 12:04:47. For those 15 hours one
+London deployment logged about 180 `move_out_of_pool` encounters an hour on 9
+species, and the learner opened 200 move-pin candidates that could never
+confirm (3–6 "pins" per species, each splitting about evenly with the derived
+move). Nothing withheld the derived moves, which were mostly wrong.
+
+**Why the whole slot is wrong.** A slot's index is Java's `nextInt(size)` on
+one 31-bit roll: `roll % size`, or `(size × roll) >> 31` for a power of two
+(the retry loop runs for about 1 roll in 10⁸ and is ignored here). With the
+pool grown from N to N+1, the old and new index agree for N of every N(N+1)
+rolls (modulo case), so a derived move is right about 1/(N+1) of the time;
+across a power of two the two indices are unrelated. Only the encounters
+whose new index is an appended move show a move outside Golbat's pool; the
+rest show an in-pool move at the wrong index. The quick draw consumes one
+roll whatever its size, so a quick pool change does not move the charged
+roll: slots are judged separately.
+
+**Forced moves are not stale pools.** An event pin replaces the slot after
+the normal draw (no draw is skipped), so its move is often outside the pool
+too, but every encounter that kept a rolled move still lands where size N
+puts it. A stale pool makes the rolled moves land where some size M > N puts
+them. The test therefore uses the encounters with an in-pool move (by their
+index in Golbat's pool, which appending leaves unchanged) and asks which
+size explains them.
+
+**Rule.** Per species, form and slot, in the learner (one goroutine, inputs
+are the first encounters it already receives), not per zone: a masterfile is
+the same everywhere.
+- **Evidence track.** Opened by the first out-of-pool observed move for the
+  slot; from then on it keeps the out-of-pool encounters' cells (up to 3
+  distinct) and a ring of the last 16 in-pool encounters as (roll, index).
+  In-pool encounters from before the track opened are never in the ring, so
+  a pre-update history cannot outvote the new size. An encounter whose
+  observed move is the move of a confirmed move pin for this species, form
+  and slot (any zone) is left out: the pin explains it.
+- **Stale.** At least 3 distinct cells with an out-of-pool move, at least 8
+  ring entries, some M in N+1..N+4 with `nextInt(M) = index` for every entry,
+  and `nextInt(N) = index` for at most half of them. The smallest such M is
+  recorded as the inferred size.
+- **Action.** While stale, the derive path leaves that slot empty for that
+  species and form (any zone, either walk, including a Ditto's disguise
+  moves), unless a confirmed, unpaused move pin covers the record's slot: the
+  pin wins. The learner opens no move-pin candidate for a stale slot and ends
+  its open candidates for it (reason `stale_pool`). A confirmed pin is left
+  alone.
+- **Clear.** An input whose pool size for the slot differs from N (the
+  masterfile changed) clears it (reason `reload`); the derive path also
+  ignores an entry whose N differs from the pool it resolved, so a reload
+  takes effect before the next input. Without a reload it clears after 48 h
+  with no out-of-pool move for the slot (reason `expired`). A track that
+  never went stale is dropped after 2 × Unseen with no out-of-pool move.
+- **Visible.** `[DERIVE_MODIFIER]` lines on stale and clear; trace rows of
+  kind `modifier`, events `pool_stale` / `pool_cleared` with type
+  `stale_pool`, scope (species, form), effect (slot, pool size, inferred
+  size) and the evidence counts; `/api/derivation/modifiers` lists stale
+  pools in a `stale_pools` array; verify reports each stale episode.
+- **Inputs.** Check rows gain `quick_roll`, `charged_roll`, `quick_pool`,
+  `charged_pool` (sizes) and `obs_quick_index`, `obs_charged_index` (-1 = not
+  in the pool; absent = not reported or unresolved). `modreplay -masterfile`
+  resolves pools for logs written before (rolls are recomputed from the
+  encounter id, the walk and the form).
+
+**Not included.** Rebuilding the new pool from the inferred size and the
+out-of-pool moves' indices, and deriving with it before the masterfile
+catches up; a later step, once replays show the inferred sizes are right.
