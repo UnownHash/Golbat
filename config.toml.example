@@ -100,8 +100,11 @@ checks = "deviations"
 # venue-only modifier never confirms. A scan area under 10 km across never applies one.
 # Sightings do not keep it alive. start <= confirm <= 16; end and zone_wide_cells are no longer
 # used (ignored with a warning). Two or more strong species at one level offset in a zone are
-# listed as an all-strong summary, never applied. Transitions are logged as [DERIVE_MODIFIER];
-# state is in memory only (a restart relearns). Enabling it reserves ~1.2 MB for the event queue.
+# listed as an all-strong summary, never applied. It also detects stale move pools: when a
+# species' observed moves show the game's pool for a slot has grown past the masterfile's, that
+# slot's derived move is left empty until the masterfile catches up (or 48 h with no move outside
+# the pool). Transitions are logged as [DERIVE_MODIFIER];
+# state is in memory only (a restart relearns). Enabling it reserves ~1 MB for the event queue.
 [derivation_modifiers]
 enabled = false
 start = 3

@@ -103,7 +103,8 @@ external/            — Pyroscope integration
 tz/                  — Timezone lookup from coordinates
 sql/                 — Numbered golang-migrate migrations, applied at startup
 tools/               — Offline helpers (derivecheck.py summarizes [DERIVE] logs; modreplay/ runs the
-                       real modifier learner over an events log (what-if thresholds, --compare);
+                       real modifier learner over an events log (what-if thresholds, --compare;
+                       -masterfile resolves move pools for rows logged without them);
                        eventreplay.py replays the derivation events log, proposing event modifiers)
 util/                — Small shared helpers (DropReporter, etc.)
 docs/design/         — Design records (see Docs)

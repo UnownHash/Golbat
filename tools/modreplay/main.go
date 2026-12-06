@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"golbat/decoder"
@@ -25,8 +26,11 @@ func main() {
 	flag.StringVar(&from, "from", "", "first event time to replay (RFC 3339)")
 	flag.StringVar(&to, "to", "", "event time to stop before (RFC 3339)")
 	flag.BoolVar(&compare, "compare", false, "compare replayed transitions with the logged ones")
+	var masterFiles stringList
+	flag.Var(&masterFiles, "masterfile", "masterfile JSON resolving move pools for rows logged without them "+
+		"(repeatable: give each version the log spans, oldest first; a row takes the first that reproduces its derived moves)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: modreplay [-start N -confirm N -window D -unseen D -from T -to T -compare] FILES...")
+		fmt.Fprintln(os.Stderr, "usage: modreplay [-start N -confirm N -window D -unseen D -from T -to T -compare -masterfile F...] FILES...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -40,6 +44,13 @@ func main() {
 	}
 	if opt.To, err = parseTime(to); err != nil {
 		fatal(err)
+	}
+	for _, p := range masterFiles {
+		mf, err := decoder.ParseMasterFile(p)
+		if err != nil {
+			fatal(err)
+		}
+		opt.MasterFiles = append(opt.MasterFiles, mf)
 	}
 
 	out := bufio.NewWriter(os.Stdout)
@@ -74,6 +85,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "incomplete: %s\n", reason)
 	}
 }
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
 // maxUnmatched is how many unmatched transitions --compare lists.
 const maxUnmatched = 200

@@ -18,6 +18,7 @@ import (
 
 	"github.com/golang/geo/s2"
 
+	"golbat/derive/encounter"
 	"golbat/tz"
 )
 
@@ -30,11 +31,17 @@ import (
 // that many seconds past each minute. The live worker sweeps at whole
 // minutes; a log written before it did swept at its start time's phase
 // (the second at which the live run's ended-unconfirmed rows fall).
+//
+// MasterFiles fill the pool data of check and deviation rows written before
+// it was logged (no quick_pool): see fillRowPools. Give every version the
+// log spans; without one such rows carry no pool data and the stale pool
+// detector ignores them.
 type ModifierReplayOptions struct {
 	Start, Confirm int
 	Window, Unseen time.Duration
 	From, To       time.Time
 	SweepPhase     time.Duration
+	MasterFiles    []MasterFileData
 }
 
 // ModifierReplayResult is a replay's output. Rows are the learner's trace
@@ -73,7 +80,7 @@ const modReplayReorder = 10 * 60
 
 // modReplayCompared are the events compared: the learner's transitions.
 var modReplayCompared = []string{"candidate", "confirmed", "ended", "zone_wide_on", "zone_wide_off",
-	"paused", "unpaused"}
+	"paused", "unpaused", "pool_stale", "pool_cleared"}
 
 // modReplayStart is a start row: the learner (re)started at unix.
 type modReplayStart struct {
@@ -127,6 +134,7 @@ var (
 	modReplayKindDeviation = []byte(`"kind":"deviation"`)
 	modReplayKindSighting  = []byte(`"kind":"sighting"`)
 	modReplayFirst         = []byte(`"first":true`)
+	modReplayQuickPool     = []byte(`"quick_pool"`)
 )
 
 // ReplayModifierLog is StreamModifierLog with the rows collected in Rows.
@@ -287,6 +295,9 @@ func StreamModifierLog(files []string, opt ModifierReplayOptions, compare bool, 
 					return bad()
 				}
 				if (d.Kind == "check" || d.Kind == "deviation") && d.First && modReplayInRange(d.EventTs, opt) {
+					if len(opt.MasterFiles) > 0 && !bytes.Contains(line, modReplayQuickPool) {
+						fillRowPools(&d, opt.MasterFiles)
+					}
 					push(modReplayInput{unix: d.EventTs, ev: modifierEventFromRow(&d), zone: d.Zone})
 				}
 			case bytes.Contains(line, modReplayKindSighting):
@@ -547,6 +558,40 @@ func modifierEventFromRow(d *deriveEventsDeviation) modifierEvent {
 			Size: dimStateFromLabel(d.Agree.Size), Quick: dimStateFromLabel(d.Agree.Quick),
 			Charged: dimStateFromLabel(d.Agree.Charged)},
 		Strong: d.Strong,
+	}
+}
+
+// fillRowPools gives a row written before the pool fields its move rolls,
+// pool sizes and observed indices, from the first of mfs whose pools for
+// the row's (displayed) species and form reproduce its logged derived moves:
+// each slot with a derived move logged must be pool[IndexFor(roll,
+// len(pool))]. The rolls are recomputed from the encounter id, the walk and
+// the form (Java's retry loop ignored). A row no file reproduces, or with no
+// derived move, is left without pool data.
+func fillRowPools(d *deriveEventsDeviation, mfs []MasterFileData) {
+	if len(mfs) == 0 || (d.DerivedMove1 == 0 && d.DerivedMove2 == 0) {
+		return
+	}
+	draw := encounter.Derive(d.EncounterID, d.Boosted, d.Strong, d.Form)
+	md := draw.MoveDraw(1, 1) // one Next(31) per slot, the rolls
+	fits := func(pool []int, roll, move int32) bool {
+		return move == 0 || pool[encounter.IndexFor(roll, int32(len(pool)))] == int(move)
+	}
+	for _, mf := range mfs {
+		quick, charged, ok := movePoolsFor(mf, int16(d.PokemonID), int16(d.Form))
+		if !ok || !fits(quick, md.QuickRoll, d.DerivedMove1) || !fits(charged, md.ChargedRoll, d.DerivedMove2) {
+			continue
+		}
+		d.QuickRoll, d.ChargedRoll = md.QuickRoll, md.ChargedRoll
+		d.QuickPool, d.ChargedPool = len(quick), len(charged)
+		d.ObsQuickIdx, d.ObsChargedIdx = nil, nil
+		if i := modPoolIndex(quick, d.ObservedMove1); i != modIdxNone {
+			d.ObsQuickIdx = &i
+		}
+		if i := modPoolIndex(charged, d.ObservedMove2); i != modIdxNone {
+			d.ObsChargedIdx = &i
+		}
+		return
 	}
 }
 

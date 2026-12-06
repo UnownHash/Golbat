@@ -12,7 +12,9 @@
 `deviation` rows and reports per modifier its timeline, confirm and end
 delays, and by dimension the first encounters whose published value was
 correct, wrong or withheld, and those showing the effect while it was not
-applied (missed). Attribution and classification are in verify()'s docstring.
+applied (missed). Stale move pools (`pool_stale` to `pool_cleared`) are
+reported the same way on their slot, without missed or delays. Attribution
+and classification are in verify()'s docstring.
 
 Inputs are the files golbat writes with derivation events logging on
 (dir/derive-events-YYYY-MM-DD.jsonl[.gz], dir from [derivation_events]): JSON
@@ -741,9 +743,9 @@ def _num(v) -> str:
 
 def _scope_text(scope: dict) -> str:
     if "pokemon_id" not in scope:
-        return "all-strong" if scope["strong"] else "all"
+        return "all-strong" if scope.get("strong") else "all"
     sp = f"{scope['pokemon_id']}/{scope['form']}"
-    return f"strong {sp}" if scope["strong"] else sp
+    return f"strong {sp}" if scope.get("strong") else sp
 
 
 def _effect_text(effect: dict) -> str:
@@ -1154,6 +1156,17 @@ def _effect_dim(effect: dict) -> str:
     return "ivs"
 
 
+STALE_POOL = "stale_pool"
+
+
+def _mod_dim(m) -> str:
+    """The dimension a verified modifier is judged on: a stale pool's slot,
+    else its effect's."""
+    if m.type == STALE_POOL:
+        return m.effect.get("slot", "quick")
+    return _effect_dim(m.effect)
+
+
 def _shows_effect(effect: dict, rec: dict) -> bool:
     """Whether the encounter shows the modifier's effect (see the design's
     verify paragraph; size is simply 'size disagrees with IVs agreeing')."""
@@ -1202,7 +1215,9 @@ def _apply_transition(st: _ModState, row: dict) -> None:
         st.status = "candidate"
     elif ev == "confirmed":
         st.status = "confirmed"
-    elif ev == "ended":
+    elif ev == "pool_stale":  # a stale pool applies everywhere at once
+        st.status, st.zone_wide = "confirmed", True
+    elif ev in ("ended", "pool_cleared"):
         st.status = "ended"
     elif ev == "zone_wide_on":
         st.zone_wide = True
@@ -1255,10 +1270,16 @@ def _mod_key(scope: dict, zone: str) -> tuple:
             bool(scope.get("strong")), zone)
 
 
+def _pool_key(pokemon_id, form) -> tuple:
+    """A stale pool's key: species and form only (any zone, any strong)."""
+    return ("pool", pokemon_id, form)
+
+
 def _row_keys(rec: dict) -> tuple:
     zone, strong = rec.get("zone", ""), bool(rec.get("strong"))
     return ((rec.get("pokemon_id"), rec.get("form"), strong, zone),
-            ("all_strong", strong, zone))
+            ("all_strong", strong, zone),
+            _pool_key(rec.get("pokemon_id"), rec.get("form")))
 
 
 def verify(records: Iterator[dict]) -> VerifyReport:
@@ -1292,12 +1313,18 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
     event_ts (transitions strictly earlier); a first encounter is judged at
     its first_seen (the published values were settled then; 0 falls back to
     event_ts). A `start` row is a learner restart: modifiers not yet ended
-    are ended with reason "restart" at its time. Applied = confirmed,
+    are ended with reason "restart" at its time (stale pools too: they are
+    in memory only). Applied = confirmed,
     zone-wide, not paused, cell not excluded: published = observed and
     != base is correct, published != observed wrong, published absent
     withheld. A row showing the effect while not applied is missed, except
     that a paused modifier whose row published nothing counts as withheld
-    (the pause is what withholds)."""
+    (the pause is what withholds).
+
+    A stale pool (type stale_pool, from pool_stale to pool_cleared) covers
+    every first encounter of its species and form, any zone and any strong,
+    on its slot: published move absent withheld, != observed wrong, else
+    correct. It has no missed and no delays."""
     rep = VerifyReport()
     trans = []  # (event_ts, seq, rec)
     dropped = ev_dropped = lines_dropped = trace_dropped = 0
@@ -1331,9 +1358,9 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
             trace_dropped += rec.get("trace_dropped", 0) or 0
         elif ev and rec.get("id"):
             trans.append((t, seq, rec))
-            if ev in ("candidate", "confirmed"):
+            if ev in ("candidate", "confirmed", "pool_stale"):
                 active[rec["id"]] = rec
-            elif ev == "ended":
+            elif ev in ("ended", "pool_cleared"):
                 active.pop(rec["id"], None)
 
     # Identity, timeline and the window each modifier is attributed in.
@@ -1358,7 +1385,7 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
         if r["event"] == "candidate":
             first_cand.setdefault(mid, t)
     for m in rep.modifiers.values():
-        m.dimensions = {_effect_dim(m.effect): dict.fromkeys(OUTCOMES, 0)}
+        m.dimensions = {_mod_dim(m): dict.fromkeys(OUTCOMES, 0)}
 
     def same_effect(a, b):
         return (a.scope == b.scope and a.zone == b.zone
@@ -1366,27 +1393,29 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
 
     # Episodes: a candidate row opens one, an ended row closes it. Each
     # keeps the earliest effect-showing deviation at or before its confirm
-    # and the latest at or before its end, from the rows pass.
+    # and the latest at or before its end, from the rows pass. A stale
+    # pool's runs from pool_stale to pool_cleared (or a restart's end).
     episodes = []  # [modifier, candidate_t, confirmed_t, ended_t, low,
     #               earliest hit <= confirm, latest hit <= end]
     for m in rep.modifiers.values():
         cur = None
         for e in m.timeline:
-            if e["event"] == "candidate":
+            if e["event"] in ("candidate", "pool_stale"):
                 cur = [m, e["time"], None, None, None, None, None]
                 episodes.append(cur)
             elif cur is not None and e["event"] == "confirmed" \
                     and cur[2] is None:
                 cur[2] = e["time"]
-            elif cur is not None and e["event"] == "ended":
+            elif cur is not None and e["event"] in ("ended", "pool_cleared"):
                 cur[3] = e["time"]
                 cur = None
     low_of: dict = {}  # modifier id -> its first episode's low
     for ep in episodes:
         m, cand = ep[0], ep[1]
-        # Bounded to this episode: not before the candidate window, nor
-        # before an earlier episode of the same effect ended.
-        low = cand - window_s
+        # Bounded to this episode: not before the candidate window (a stale
+        # pool: its start), nor before an earlier episode of the same effect
+        # ended.
+        low = cand if m.type == STALE_POOL else cand - window_s
         for o in episodes:
             m2, c2, e2 = o[0], o[1], o[3]
             if e2 is not None and same_effect(m, m2) and e2 <= cand \
@@ -1405,7 +1434,9 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
 
     by_key: dict = {}
     for m in rep.modifiers.values():
-        by_key.setdefault(_mod_key(m.scope, m.zone), []).append(m)
+        key = (_pool_key(m.scope.get("pokemon_id"), m.scope.get("form"))
+               if m.type == STALE_POOL else _mod_key(m.scope, m.zone))
+        by_key.setdefault(key, []).append(m)
     eps_of: dict = {}
     for ep in episodes:
         eps_of.setdefault(ep[0].id, []).append(ep)
@@ -1425,7 +1456,7 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
         t_ev = _ev_ts(rec)
         if rec["kind"] == "deviation":
             for m in mods:
-                if not _shows_effect(m.effect, rec):
+                if m.type == STALE_POOL or not _shows_effect(m.effect, rec):
                     continue
                 for ep in eps_of.get(m.id, ()):
                     if t_ev < ep[4]:
@@ -1446,6 +1477,13 @@ def verify_streams(trace: list[dict], rows: Iterable[dict],
                 continue
             h = hist[m.id]
             status, zone_wide, paused = h.at(t)
+            if m.type == STALE_POOL:
+                if status == "confirmed" and "published" in rec:
+                    c = m.dimensions[_mod_dim(m)]
+                    pubv, obs, _ = _values(_mod_dim(m), rec)
+                    c["withheld" if pubv == 0 else
+                      "wrong" if pubv != obs else "correct"] += 1
+                continue
             if status == "ended":
                 # Past the end: nothing applies; an effect shown is missed
                 # unless another modifier of it is active.
@@ -1544,9 +1582,16 @@ def print_verify(rep: VerifyReport, out, cells: bool = False) -> None:
     totals = dict.fromkeys(OUTCOMES, 0)
     confirmed = 0
     for mid, m in rep.modifiers.items():
-        print(f"{mid}  {m.type} {_scope_text(m.scope) if m.scope else ''} "
-              f"{_effect_text(m.effect) if m.effect else ''} "
-              f"zone={m.zone or '-'}", file=out)
+        if m.type == STALE_POOL:
+            e = m.effect
+            print(f"{mid}  {m.type} {_scope_text(m.scope) if m.scope else ''}"
+                  f" {e.get('slot')} pool {e.get('pool_size')} → "
+                  f"{e.get('inferred_size')}", file=out)
+        else:
+            print(f"{mid}  {m.type} "
+                  f"{_scope_text(m.scope) if m.scope else ''} "
+                  f"{_effect_text(m.effect) if m.effect else ''} "
+                  f"zone={m.zone or '-'}", file=out)
         run: list = []
 
         def flush():
@@ -1566,11 +1611,12 @@ def print_verify(rep: VerifyReport, out, cells: bool = False) -> None:
                             if k in e)
             print(f"  {_iso(e['time'])} {e['event']}{extra}", file=out)
         flush()
-        print(f"  confirm delay: {_delay_text(m.confirm_delay_s)}  "
-              f"end delay: {_delay_text(m.end_delay_s)}  "
-              f"sightings applied: "
-              f"{'-' if m.sightings_applied is None else m.sightings_applied}",
-              file=out)
+        if m.type != STALE_POOL:  # a stale pool has no delays
+            applied = m.sightings_applied
+            print(f"  confirm delay: {_delay_text(m.confirm_delay_s)}  "
+                  f"end delay: {_delay_text(m.end_delay_s)}  "
+                  f"sightings applied: {'-' if applied is None else applied}",
+                  file=out)
         for dim, c in m.dimensions.items():
             print(f"  {dim}: " + " ".join(f"{k}={c[k]}" for k in OUTCOMES),
                   file=out)

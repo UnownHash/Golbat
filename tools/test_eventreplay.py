@@ -1252,6 +1252,75 @@ class VerifyTest(unittest.TestCase):
                             for r in inc), inc)
         self.assertFalse(any("rows lost" in r for r in inc))
 
+    POOL_ID = "2025-11-15-stale_pool-185-0-quick"
+
+    def prow(self, ts, event, **kw):
+        """A stale pool trace row as the learner writes it."""
+        r = {"kind": "modifier", "ts": ts, "event_ts": ts, "event": event,
+             "id": self.POOL_ID, "type": "stale_pool",
+             "scope": {"pokemon_id": 185, "form": 0},
+             "effect": {"slot": "quick", "pool_size": 2, "inferred_size": 3}}
+        r.update(kw)
+        return r
+
+    def pool_chk(self, ts, published, observed, **kw):
+        kw.setdefault("strong", False)
+        return chk(ts, pub(move_1=published), pokemon_id=185, form=0,
+                   obs_move_1=observed, der_move_1=250, **kw)
+
+    def test_verify_stale_pool(self):
+        recs = [
+            self.prow(T0, "pool_stale"),
+            # any zone, any strong: withheld, then wrong
+            self.pool_chk(T0 + 100, 0, 251),
+            self.pool_chk(T0 + 200, 250, 251, zone="Asia/Tokyo",
+                          strong=True),
+            self.pool_chk(T0 + 210, 250, 251, first=False),  # repeat
+            chk(T0 + 220, pub(move_1=0), pokemon_id=186, form=0),  # other
+            self.prow(T0 + 300, "pool_cleared", reason="reload"),
+            self.pool_chk(T0 + 400, 0, 251),  # after the clear
+        ]
+        rep = self.rep(recs)
+        m = rep.modifiers[self.POOL_ID]
+        self.assertEqual(m.dimensions, {"quick": {
+            "correct": 0, "wrong": 1, "withheld": 1, "missed": 0}})
+        self.assertEqual([(e["event"], e.get("reason")) for e in m.timeline],
+                         [("pool_stale", None), ("pool_cleared", "reload")])
+        self.assertIsNone(m.confirm_delay_s)
+        self.assertIsNone(m.end_delay_s)
+        out = io.StringIO()
+        eventreplay.print_verify(rep, out)
+        self.assertIn(f"{self.POOL_ID}  stale_pool 185/0 quick pool 2 → 3",
+                      out.getvalue())
+        self.assertIn("quick: correct=0 wrong=1 withheld=1", out.getvalue())
+
+    def test_verify_stale_pool_correct(self):
+        recs = [self.prow(T0, "pool_stale"),
+                self.pool_chk(T0 + 100, 251, 251)]
+        d = self.rep(recs).modifiers[self.POOL_ID].dimensions["quick"]
+        self.assertEqual(d["correct"], 1)
+
+    def test_verify_stale_pool_restart(self):
+        start = {"kind": "modifier", "ts": T0 + 1000, "event_ts": T0 + 1000,
+                 "event": "start", "params": {"checks": "all"}}
+        first = dict(start, ts=T0 - 10, event_ts=T0 - 10)
+        recs = [first, self.prow(T0, "pool_stale"),
+                self.pool_chk(T0 + 100, 0, 251),
+                start,
+                self.pool_chk(T0 + 1100, 0, 251),
+                self.pool_chk(T0 + 1200, 250, 251)]
+        rep = self.rep(recs)
+        m = rep.modifiers[self.POOL_ID]
+        self.assertEqual(m.timeline[-1],
+                         {"time": T0 + 1000, "event": "ended",
+                          "reason": "restart"})
+        self.assertEqual(m.dimensions["quick"],
+                         {"correct": 0, "wrong": 0, "withheld": 1,
+                          "missed": 0})
+        out = io.StringIO()
+        eventreplay.print_verify(rep, out)
+        self.assertIn("ended reason=restart", out.getvalue())
+
     def test_print_verify_collapses_cells_and_totals(self):
         recs = confirmed_trace() + [
             mrow(T0 + 110, "excluded", cell="a"),

@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"encoding/json"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -560,4 +561,252 @@ func TestUntilNextSweepAligned(t *testing.T) {
 	if got := untilNextSweep(now.Truncate(time.Minute), time.Minute); got != time.Minute {
 		t.Fatalf("on the minute: until next sweep %s, want 1m", got)
 	}
+}
+
+// poolLogPhase is a run of first encounters of strong 959/3272 logged by a
+// Golbat whose quick pool had n moves (101..100+n) while the game's had g.
+type poolLogPhase struct {
+	n, g  int32
+	count int
+}
+
+// poolLogCharged is the charged pool in every phase.
+var poolLogCharged = []int{268, 300}
+
+// simulatePoolLog writes the phases' encounters (5 s apart, round-robin over
+// five cells, every dimension but the quick move agreeing) with the
+// writer, then strips the pool fields as a log from before them lacks them,
+// and returns the files.
+func simulatePoolLog(t *testing.T, seed uint64, phases ...poolLogPhase) []string {
+	t.Helper()
+	dir := t.TempDir()
+	clock := &testClock{modT0}
+	w := newTestDeriveEventsWriter(t, dir, clock)
+	w.checks = "all"
+	w.handleTrace(modifierParamsRow(defaultModifierParams(), "all", modT0.Unix()))
+	rng := rand.New(rand.NewPCG(seed, 7))
+	cells := modWideCells(5)
+	ts := modT0
+	i := 0
+	for _, ph := range phases {
+		quick := make([]int, ph.n)
+		for k := range quick {
+			quick[k] = 101 + k
+		}
+		for range ph.count {
+			ts = ts.Add(5 * time.Second)
+			clock.t = ts
+			ev := agreeingEventCheck(ts)
+			ev.EncounterID, ev.Boosted, ev.First = rng.Uint64(), false, true
+			ev.Lat, ev.Lon, ev.CellID = 0, 0, int64(cells[i%len(cells)])
+			i++
+			draw := encounter.Derive(ev.EncounterID, false, ev.Strong, ev.Form)
+			md := draw.MoveDraw(ph.n, int32(len(poolLogCharged)))
+			gi := encounter.IndexFor(md.QuickRoll, ph.g)
+			obs := 101 + gi
+			if gi >= ph.n {
+				obs = 901 + gi - ph.n
+			}
+			ev.Check.Moves = derivedMoveResult{Move1: int32(quick[md.QuickIndex]),
+				Move2: int32(poolLogCharged[md.ChargedIndex]), QuickRoll: md.QuickRoll, ChargedRoll: md.ChargedRoll,
+				QuickPool: quick, ChargedPool: poolLogCharged, Resolved: true}
+			ev.Check.Move1, ev.Check.Move2 = obs, ev.Check.Moves.Move2
+			if obs != ev.Check.Moves.Move1 {
+				ev.Agree.Quick = dimDisagree
+			}
+			w.handle(ev)
+		}
+	}
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	files := replayFiles(t, dir)
+	for _, f := range files {
+		var out []byte
+		for _, row := range readEventLines(t, f) {
+			for _, k := range []string{"quick_roll", "charged_roll", "quick_pool", "charged_pool",
+				"obs_quick_index", "obs_charged_index"} {
+				delete(row, k)
+			}
+			line, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(append(out, line...), '\n')
+		}
+		plain := strings.TrimSuffix(f, ".gz")
+		if plain != f {
+			if err := os.Remove(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(plain, out, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return replayFiles(t, dir)
+}
+
+// writePoolMasterFile writes a masterfile whose 959/3272 has quick moves
+// 101..100+n and the charged pool, and parses it.
+func writePoolMasterFile(t *testing.T, n int) MasterFileData {
+	t.Helper()
+	quick := make([]int, n)
+	for k := range quick {
+		quick[k] = 101 + k
+	}
+	data, err := json.Marshal(map[string]any{"pokemon": map[string]any{"959": map[string]any{
+		"name": "Test", "types": []int{1}, "quick_moves": quick, "charged_moves": poolLogCharged,
+		"forms": map[string]any{"3272": map[string]any{"types": []int{1}}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "masterfile.json")
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mf, err := ParseMasterFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mf
+}
+
+// replayPoolEvents is the replay's pool rows as "event reason".
+func replayPoolEvents(t *testing.T, rows []json.RawMessage) []string {
+	t.Helper()
+	var out []string
+	for _, r := range rows {
+		var row deriveEventsModifierRow
+		if err := json.Unmarshal(r, &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.Type == "stale_pool" {
+			out = append(out, strings.TrimSpace(row.Event+" "+row.Reason))
+		}
+	}
+	return out
+}
+
+// Rows written before the pool fields get them from a given masterfile:
+// with it the replay finds the stale pool, without it nothing.
+func TestModReplayMasterFileFillsOldRows(t *testing.T) {
+	files := simulatePoolLog(t, 9, poolLogPhase{n: 3, g: 4, count: 60})
+	if strings.Contains(string(mustRead(t, files[0])), `"quick_pool"`) {
+		t.Fatal("pool fields not stripped")
+	}
+	before := getMasterFileData()
+	mf := writePoolMasterFile(t, 3)
+	res, err := ReplayModifierLog(files, ModifierReplayOptions{MasterFiles: []MasterFileData{mf}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := replayPoolEvents(t, res.Rows); !slices.Equal(got, []string{"pool_stale"}) {
+		t.Fatalf("with the masterfile: pool rows %q, want [pool_stale]", got)
+	}
+	// -compare covers pool rows: the log has none, so the replayed
+	// pool_stale is unmatched.
+	res, err = ReplayModifierLog(files, ModifierReplayOptions{MasterFiles: []MasterFileData{mf}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(res.Unmatched, func(u ModifierReplayUnmatched) bool {
+		return !u.Logged && u.Event == "pool_stale" && strings.Contains(u.ID, "-stale_pool-959-3272-quick")
+	}) {
+		t.Fatalf("compare unmatched %+v lacks the replayed pool_stale", res.Unmatched)
+	}
+	res, err = ReplayModifierLog(files, ModifierReplayOptions{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := replayPoolEvents(t, res.Rows); len(got) != 0 {
+		t.Fatalf("without a masterfile: pool rows %q, want none", got)
+	}
+	if after := getMasterFileData(); after.Initialized != before.Initialized || len(after.Pokemon) != len(before.Pokemon) {
+		t.Fatal("ParseMasterFile or the replay installed the masterfile")
+	}
+}
+
+// A log spanning a masterfile reload replays with both versions: each row
+// resolves to the version its logged derived moves came from, so the pool
+// turns stale under the old one and clears on the reload.
+func TestModReplayMasterFilesPickByDerivedMove(t *testing.T) {
+	files := simulatePoolLog(t, 9, poolLogPhase{n: 3, g: 4, count: 60}, poolLogPhase{n: 4, g: 4, count: 20})
+	mf3, mf4 := writePoolMasterFile(t, 3), writePoolMasterFile(t, 4)
+	res, err := ReplayModifierLog(files, ModifierReplayOptions{MasterFiles: []MasterFileData{mf3, mf4}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := replayPoolEvents(t, res.Rows); !slices.Equal(got, []string{"pool_stale", "pool_cleared reload"}) {
+		t.Fatalf("pool rows %q, want [pool_stale, pool_cleared reload]", got)
+	}
+
+	// Row by row: each resolves to the file that reproduces its derived
+	// moves; one neither does carries no pool data.
+	var rows []deriveEventsDeviation
+	for _, m := range readEventLines(t, files[0]) {
+		if m["kind"] != "check" && m["kind"] != "deviation" {
+			continue
+		}
+		data, _ := json.Marshal(m)
+		var d deriveEventsDeviation
+		if err := json.Unmarshal(data, &d); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, d)
+	}
+	if len(rows) != 80 {
+		t.Fatalf("%d rows, want 80", len(rows))
+	}
+	mfs := []MasterFileData{mf3, mf4}
+	var old, unambiguousNew int
+	for i, d := range rows {
+		ev := modifierEventFromRow(&d)
+		if ev.QuickPool != 0 {
+			t.Fatalf("row %d: pool before filling", i)
+		}
+		fillRowPools(&d, mfs)
+		ev = modifierEventFromRow(&d)
+		want := uint8(3)
+		if i >= 60 {
+			// A new row whose roll gives the same index under 3 and 4
+			// fits the old file first.
+			if encounter.IndexFor(d.QuickRoll, 3) == encounter.IndexFor(d.QuickRoll, 4) {
+				continue
+			}
+			want = 4
+			unambiguousNew++
+		} else {
+			old++
+		}
+		if ev.QuickPool != want || ev.ChargedPool != 2 {
+			t.Fatalf("row %d: pools %d/%d, want %d/2", i, ev.QuickPool, ev.ChargedPool, want)
+		}
+		if wantIdx := modPoolIndex(firstN(want), d.ObservedMove1); ev.ObsQuickIdx != wantIdx {
+			t.Fatalf("row %d: observed quick index %d, want %d", i, ev.ObsQuickIdx, wantIdx)
+		}
+	}
+	if old != 60 || unambiguousNew == 0 {
+		t.Fatalf("old %d new %d", old, unambiguousNew)
+	}
+	d := rows[0]
+	d.DerivedMove1 = 999
+	fillRowPools(&d, mfs)
+	if ev := modifierEventFromRow(&d); ev.QuickPool != 0 || ev.ObsQuickIdx != modIdxNone {
+		t.Fatalf("a row no file reproduces got pools %+v", ev)
+	}
+	d = rows[0]
+	d.DerivedMove1, d.DerivedMove2 = 0, 0
+	fillRowPools(&d, mfs)
+	if ev := modifierEventFromRow(&d); ev.QuickPool != 0 {
+		t.Fatal("a row with no derived moves fit a file")
+	}
+}
+
+func firstN(n uint8) []int {
+	out := make([]int, n)
+	for k := range out {
+		out[k] = 101 + k
+	}
+	return out
 }

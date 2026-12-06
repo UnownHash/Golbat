@@ -7,6 +7,8 @@ import (
 	"golbat/pogo"
 	"golbat/util"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -97,9 +99,34 @@ func WatchMasterFileData() error {
 }
 
 func loadMasterFileBytes(data []byte) error {
+	parsed, err := parseMasterFileBytes(data)
+	if err != nil {
+		return err
+	}
+	masterFileMu.Lock()
+	masterFileData = parsed
+	masterFileMu.Unlock()
+	return nil
+}
+
+// ParseMasterFile reads and parses a masterfile without installing it (for
+// offline tools such as modreplay).
+func ParseMasterFile(path string) (MasterFileData, error) {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return MasterFileData{}, err
+	}
+	parsed, err := parseMasterFileBytes(data)
+	if err != nil {
+		return MasterFileData{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return parsed, nil
+}
+
+func parseMasterFileBytes(data []byte) (MasterFileData, error) {
 	var raw rawMasterFile
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("can't unmarshal MasterFile: %w", err)
+		return MasterFileData{}, fmt.Errorf("can't unmarshal MasterFile: %w", err)
 	}
 
 	parsed := MasterFileData{
@@ -142,13 +169,9 @@ func loadMasterFileBytes(data []byte) error {
 	parsed.Initialized = true
 
 	if len(parsed.Pokemon) == 0 {
-		return errors.New("MasterFile has no pokemon")
+		return MasterFileData{}, errors.New("MasterFile has no pokemon")
 	}
-
-	masterFileMu.Lock()
-	masterFileData = parsed
-	masterFileMu.Unlock()
-	return nil
+	return parsed, nil
 }
 
 func getMasterFileData() MasterFileData {
