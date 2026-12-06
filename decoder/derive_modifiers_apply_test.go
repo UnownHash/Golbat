@@ -775,3 +775,87 @@ func TestDerivationAdjustZoneCacheCapped(t *testing.T) {
 		}
 	}
 }
+
+// withStalePools publishes the stale move pool index of stale for one test.
+func withStalePools(t *testing.T, stale ...modPoolSnapshot) {
+	t.Helper()
+	storeStalePools(stale)
+	t.Cleanup(func() { storeStalePools(nil) })
+}
+
+func stalePoolData(t *testing.T, quick, charged int) {
+	t.Helper()
+	q, c := []int{214, 215, 216, 217}[:quick], []int{90, 91, 92, 93}[:charged]
+	withMasterFileData(t, MasterFileData{Initialized: true, Pokemon: map[int]MasterFilePokemon{
+		1: {QuickMoves: q, ChargedMoves: c},
+	}})
+}
+
+func TestStalePoolWithholdsSlot(t *testing.T) {
+	withDeriveIv(t, true)
+	stalePoolData(t, 3, 3)
+	withStalePools(t, modPoolSnapshot{PokemonID: 1, Slot: modSlotQuick, N: 3, M: 4})
+	p := adjRecord(1, adjLatA, adjLonA, false)
+	p.deriveIvIfAbsent()
+	if p.Move1.Valid {
+		t.Errorf("Move1 = %v, want withheld", p.Move1)
+	}
+	if !p.Move2.Valid || !p.Level.Valid || !p.Size.Valid || !p.AtkIv.Valid {
+		t.Errorf("Move2/Level/Size/AtkIv = %v/%v/%v/%v, want all derived", p.Move2, p.Level, p.Size, p.AtkIv)
+	}
+}
+
+func TestStalePoolPinWins(t *testing.T) {
+	withDeriveIv(t, true)
+	stalePoolData(t, 3, 3)
+	withStalePools(t, modPoolSnapshot{PokemonID: 1, Slot: modSlotQuick, N: 3, M: 4})
+	withModifierIndex(t, pinMod(adjZoneA, modSlotQuick, 300))
+	p := adjRecord(1, adjLatA, adjLonA, false)
+	p.deriveIvIfAbsent()
+	if p.Move1.ValueOrZero() != 300 {
+		t.Errorf("Move1 = %v, want pinned 300", p.Move1)
+	}
+}
+
+func TestStalePoolIgnoredAfterReload(t *testing.T) {
+	withDeriveIv(t, true)
+	stalePoolData(t, 4, 3)
+	withStalePools(t, modPoolSnapshot{PokemonID: 1, Slot: modSlotQuick, N: 3, M: 4})
+	p := adjRecord(1, adjLatA, adjLonA, false)
+	p.deriveIvIfAbsent()
+	if !p.Move1.Valid {
+		t.Error("Move1 withheld although the pool no longer has the stale size")
+	}
+}
+
+func TestStalePoolDittoDisguise(t *testing.T) {
+	withDeriveIv(t, true)
+	stalePoolData(t, 3, 3)
+	withStalePools(t, modPoolSnapshot{PokemonID: 1, Slot: modSlotCharged, N: 3, M: 4})
+	p := adjRecord(132, adjLatA, adjLonA, false)
+	p.IsDitto = true
+	p.DisplayPokemonId = null.ValueFrom(uint16(1))
+	draw := encounter.Derive(adjEid, p.statsBoosted(), false, 0)
+	p.applyDerivedMoves(draw, derivationAdjust{})
+	if p.Move2.Valid {
+		t.Errorf("Move2 = %v, want withheld for the stale disguise pool", p.Move2)
+	}
+	if !p.Move1.Valid {
+		t.Error("Move1 not derived")
+	}
+}
+
+func TestStalePoolLookupNoAllocs(t *testing.T) {
+	withStalePools(t, modPoolSnapshot{PokemonID: 1, Slot: modSlotQuick, N: 3, M: 4},
+		modPoolSnapshot{PokemonID: 2, Form: 5, Slot: modSlotCharged, N: 2, M: 3})
+	if !staleMovePool(1, 0, modSlotQuick, 3) || staleMovePool(1, 0, modSlotQuick, 4) || staleMovePool(1, 0, modSlotCharged, 3) {
+		t.Fatal("lookup answers wrong")
+	}
+	if n := testing.AllocsPerRun(100, func() { staleMovePool(2, 5, modSlotCharged, 2) }); n != 0 {
+		t.Errorf("allocs = %v, want 0", n)
+	}
+	storeStalePools(nil)
+	if staleMovePool(1, 0, modSlotQuick, 3) {
+		t.Error("stale with a nil index")
+	}
+}

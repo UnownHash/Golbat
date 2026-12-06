@@ -543,3 +543,43 @@ func TestPoolRuntimeLogsAndRepublishes(t *testing.T) {
 		t.Fatal("the clear did not republish")
 	}
 }
+
+// A stale pool is published to the derive path's index and the API list; a
+// clear removes both.
+func TestPoolRuntimePublishesStaleIndexAndList(t *testing.T) {
+	r := newModifierRuntime(defaultModifierParams(), 64)
+	tick := modT0
+	r.clock = func() time.Time { tick = tick.Add(time.Nanosecond); return tick }
+	withModifierRuntime(t, r)
+	p := newPoolGen(9, modSlotQuick, 3, 4)
+	cells := modWideCells(5)
+	var end time.Time
+	for i := 0; i < 400 && !r.learner.poolStale(959, 3272, modSlotQuick); i++ {
+		end = modT0.Add(time.Duration(i) * 5 * time.Second)
+		ev, _ := p.next(end, cells[i%len(cells)])
+		r.handle(ev)
+	}
+	if !r.learner.poolStale(959, 3272, modSlotQuick) {
+		t.Fatal("never stale")
+	}
+	if !staleMovePool(959, 3272, modSlotQuick, 3) || staleMovePool(959, 3272, modSlotQuick, 4) {
+		t.Fatal("stale index not published")
+	}
+	api := GetApiDerivationModifiers(modT0)
+	if len(api.StalePools) != 1 {
+		t.Fatalf("stale_pools = %+v, want one", api.StalePools)
+	}
+	if sp := api.StalePools[0]; sp.PokemonID != 959 || sp.Form != 3272 || sp.Slot != "quick" || sp.PoolSize != 3 ||
+		sp.InferredSize != 4 || sp.Since == "" || sp.Evidence.OutOfPoolCells < modPoolOutCells || sp.Evidence.InPool < modPoolMinRing {
+		t.Errorf("stale pool %+v", sp)
+	}
+	ev := modCheck(end.Add(5*time.Second), cellA)
+	ev.QuickPool, ev.ObsQuickIdx = 4, 0
+	r.handle(ev)
+	if staleMovePool(959, 3272, modSlotQuick, 3) {
+		t.Error("index still stale after the clear")
+	}
+	if api := GetApiDerivationModifiers(modT0); api.StalePools == nil || len(api.StalePools) != 0 {
+		t.Errorf("stale_pools = %#v after the clear, want empty non-nil", api.StalePools)
+	}
+}

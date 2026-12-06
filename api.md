@@ -219,10 +219,26 @@ with an empty `modifiers` array.
       "region": {"zone": "Europe/London", "zone_wide": true,
                  "cells": ["487604c5"], "excluded": ["487604c7"]}
     }
+  ],
+  "stale_pools": [
+    {
+      "pokemon_id": 959, "form": 3272, "slot": "quick",
+      "pool_size": 3, "inferred_size": 4, "since": "2026-11-15T09:00:00Z",
+      "evidence": {"in_pool": 16, "out_of_pool_cells": 3}
+    }
   ]
 }
 ```
 
+- `stale_pools` (always present; empty when none or the learner is off) lists
+  move pools the game has grown past Golbat's masterfile, per species, form
+  and slot. The derive path withholds a stale slot's derived move (a confirmed
+  move pin still applies; IVs, level, size and the other slot are unaffected).
+  `pool_size` is Golbat's pool size, `inferred_size` the size the encounters
+  fit, `since` when it turned stale; `evidence.in_pool` is the in-pool
+  encounters kept and `out_of_pool_cells` the distinct cells with an
+  out-of-pool move. It ends after 48 hours with no out-of-pool move, or at once
+  when a masterfile reload changes the pool's size.
 - `id` is `<start date>-<type>-<scope>-<effect>`. It names the effect, not the
   zone, so it appears once per timezone where the modifier is active;
   `region.zone` tells them apart. The list is sorted by `id`, then `region.zone`.

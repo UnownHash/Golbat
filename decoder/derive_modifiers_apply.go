@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"math"
+	"slices"
 	"sync/atomic"
 
 	"github.com/golang/geo/s2"
@@ -22,6 +23,40 @@ import (
 
 // derivationModifierIndex holds the active modifiers; nil = none.
 var derivationModifierIndex atomic.Pointer[modifierIndex]
+
+// staleMovePoolIndex holds the stale move pools (design 2026-11-17 §13) as
+// (species, form, slot) -> the pool size N Golbat's masterfile had when the
+// pool turned stale; nil = none. Immutable once stored.
+var staleMovePoolIndex atomic.Pointer[map[modPoolKey]uint8]
+
+// storeStalePools publishes the stale index for stale (nil when empty) and
+// the API list.
+func storeStalePools(stale []modPoolSnapshot) {
+	if len(stale) == 0 {
+		staleMovePoolIndex.Store(nil)
+		derivationStalePools.Store(nil)
+		return
+	}
+	idx := make(map[modPoolKey]uint8, len(stale))
+	for _, s := range stale {
+		idx[modPoolKey{PokemonID: s.PokemonID, Form: s.Form, Slot: s.Slot}] = s.N
+	}
+	staleMovePoolIndex.Store(&idx)
+	list := slices.Clone(stale)
+	derivationStalePools.Store(&list)
+}
+
+// staleMovePool reports whether the slot's pool is stale at poolSize moves:
+// a masterfile reload that changed the size ends it at once. No allocation;
+// one atomic load with the learner off.
+func staleMovePool(pokemonID, form int32, slot string, poolSize int) bool {
+	idx := staleMovePoolIndex.Load()
+	if idx == nil {
+		return false
+	}
+	n, ok := (*idx)[modPoolKey{PokemonID: pokemonID, Form: form, Slot: slot}]
+	return ok && int(n) == poolSize
+}
 
 // modifierEntry is one confirmed zone-wide modifier as the derive path
 // matches it: it covers a record anywhere in its zone except its excluded

@@ -27,6 +27,7 @@ func withModifierRuntime(t *testing.T, r *modifierRuntime) {
 		derivationModifierRuntime, derivationModifierLearnerOn = prevRuntime, prevOn
 		derivationModifierIndex.Store(nil)
 		derivationModifierSnapshot.Store(nil)
+		storeStalePools(nil)
 	})
 }
 

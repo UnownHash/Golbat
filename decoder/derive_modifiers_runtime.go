@@ -124,6 +124,10 @@ type modifierSnapshot struct {
 // derivationModifierSnapshot is refreshed with the index; nil = none.
 var derivationModifierSnapshot atomic.Pointer[modifierSnapshot]
 
+// derivationStalePools is the stale pool list for the API; nil = none.
+// Immutable once stored.
+var derivationStalePools atomic.Pointer[[]modPoolSnapshot]
+
 var deriveModifierDrops util.DropReporter
 
 // activeDerivationModifiers returns the active modifiers as of the last
@@ -443,6 +447,7 @@ func (r *modifierRuntime) publish(trs []modifierTransition) {
 	active := r.activeCopies()
 	derivationModifierIndex.Store(buildModifierIndex(active))
 	storeModifierSnapshot(active)
+	storeStalePools(r.learner.stalePools())
 }
 
 // activeCopies returns published copies of the learner's active modifiers,

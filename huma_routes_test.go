@@ -800,13 +800,14 @@ func TestHumaDerivationModifiersRoute(t *testing.T) {
 		t.Fatalf("got %d, want 200; body=%s", resp.Code, resp.Body.String())
 	}
 	var body struct {
-		Version   int   `json:"version"`
-		Modifiers []any `json:"modifiers"`
+		Version    int   `json:"version"`
+		Modifiers  []any `json:"modifiers"`
+		StalePools []any `json:"stale_pools"`
 	}
 	if err := gojson.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Version != 1 || body.Modifiers == nil || len(body.Modifiers) != 0 {
+	if body.Version != 1 || body.Modifiers == nil || len(body.Modifiers) != 0 || body.StalePools == nil || len(body.StalePools) != 0 {
 		t.Errorf("body %s", resp.Body.String())
 	}
 }

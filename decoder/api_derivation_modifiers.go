@@ -17,6 +17,23 @@ type ApiDerivationModifiers struct {
 	Version     int                     `json:"version" doc:"Format version (1)"`
 	GeneratedAt string                  `json:"generated_at" doc:"RFC 3339 UTC time the snapshot was taken"`
 	Modifiers   []ApiDerivationModifier `json:"modifiers" doc:"Active (candidate and confirmed) modifiers and all-strong summaries, sorted by id then zone; empty when the learner is off"`
+	StalePools  []ApiStalePool          `json:"stale_pools" doc:"Move pools the game has grown past Golbat's masterfile: the derive path withholds the slot's move for them. Empty when none or the learner is off"`
+}
+
+// ApiStalePool is one stale move pool.
+type ApiStalePool struct {
+	PokemonID    int32                `json:"pokemon_id"`
+	Form         int32                `json:"form"`
+	Slot         string               `json:"slot" doc:"quick or charged"`
+	PoolSize     int                  `json:"pool_size" doc:"Golbat's masterfile pool size"`
+	InferredSize int                  `json:"inferred_size" doc:"The pool size the encounters fit"`
+	Since        string               `json:"since" doc:"RFC 3339 UTC time the pool turned stale"`
+	Evidence     ApiStalePoolEvidence `json:"evidence"`
+}
+
+type ApiStalePoolEvidence struct {
+	InPool         int `json:"in_pool" doc:"In-pool encounters in the ring"`
+	OutOfPoolCells int `json:"out_of_pool_cells" doc:"Distinct cells with an out-of-pool move"`
 }
 
 type ApiDerivationModifier struct {
@@ -128,7 +145,14 @@ func apiModifierEffect(m *derivationModifier) map[string]any {
 // learner off it returns an empty list.
 func GetApiDerivationModifiers(now time.Time) *ApiDerivationModifiers {
 	out := &ApiDerivationModifiers{Version: 1, GeneratedAt: now.UTC().Format(apiModifierTimeFormat),
-		Modifiers: []ApiDerivationModifier{}}
+		Modifiers: []ApiDerivationModifier{}, StalePools: []ApiStalePool{}}
+	if sp := derivationStalePools.Load(); sp != nil {
+		for _, s := range *sp {
+			out.StalePools = append(out.StalePools, ApiStalePool{PokemonID: s.PokemonID, Form: s.Form, Slot: s.Slot,
+				PoolSize: int(s.N), InferredSize: int(s.M), Since: time.Unix(s.Since, 0).UTC().Format(apiModifierTimeFormat),
+				Evidence: ApiStalePoolEvidence{InPool: s.InPool, OutOfPoolCells: s.OutCells}})
+		}
+	}
 	snap := derivationModifierSnapshot.Load()
 	if snap == nil {
 		return out

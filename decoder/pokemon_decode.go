@@ -594,6 +594,14 @@ func (pokemon *Pokemon) applyDerivedMoves(v encounter.Draw, adj derivationAdjust
 	case adj.Charged != 0:
 		move2, ok2 = adj.Charged, true
 	}
+	// A stale pool (the game's has grown past the masterfile's) makes the
+	// slot's derived move unreliable: withhold it unless a pin sets it.
+	if ok1 && adj.Quick == 0 && staleMovePool(int32(species), int32(form), modSlotQuick, len(moves.QuickPool)) {
+		ok1 = false
+	}
+	if ok2 && adj.Charged == 0 && staleMovePool(int32(species), int32(form), modSlotCharged, len(moves.ChargedPool)) {
+		ok2 = false
+	}
 	if ok1 && !pokemon.Move1.Valid {
 		pokemon.SetMove1(null.IntFrom(int64(move1)))
 	}
