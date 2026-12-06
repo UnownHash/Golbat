@@ -28,7 +28,8 @@ func main() {
 	flag.BoolVar(&compare, "compare", false, "compare replayed transitions with the logged ones")
 	var masterFiles stringList
 	flag.Var(&masterFiles, "masterfile", "masterfile JSON resolving move pools for rows logged without them "+
-		"(repeatable: give each version the log spans, oldest first; a row takes the first that reproduces its derived moves)")
+		"(repeatable: give every version the log spans, in load order, oldest first; a row takes the current file if it "+
+		"reproduces its derived moves, else the first later one that does, never an earlier one)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: modreplay [-start N -confirm N -window D -unseen D -from T -to T -compare -masterfile F...] FILES...")
 		flag.PrintDefaults()

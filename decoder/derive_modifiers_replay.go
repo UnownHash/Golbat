@@ -33,9 +33,9 @@ import (
 // (the second at which the live run's ended-unconfirmed rows fall).
 //
 // MasterFiles fill the pool data of check and deviation rows written before
-// it was logged (no quick_pool): see fillRowPools. Give every version the
-// log spans; without one such rows carry no pool data and the stale pool
-// detector ignores them.
+// it was logged (no quick_pool): see modReplayPools. Give every version the
+// log spans, in load order (oldest first); without one such rows carry no
+// pool data and the stale pool detector ignores them.
 type ModifierReplayOptions struct {
 	Start, Confirm int
 	Window, Unseen time.Duration
@@ -220,6 +220,7 @@ func StreamModifierLog(files []string, opt ModifierReplayOptions, compare bool, 
 	}
 
 	r := &modReplay{res: res, emit: emit, compare: compare, cells: make(map[s2.CellID]struct{})}
+	pools := newModReplayPools(opt.MasterFiles)
 	phase := ((int64(opt.SweepPhase/time.Second) % 60) + 60) % 60
 	maxTs := sc.maxTs
 	var p modifierParams
@@ -296,7 +297,7 @@ func StreamModifierLog(files []string, opt ModifierReplayOptions, compare bool, 
 				}
 				if (d.Kind == "check" || d.Kind == "deviation") && d.First && modReplayInRange(d.EventTs, opt) {
 					if len(opt.MasterFiles) > 0 && !bytes.Contains(line, modReplayQuickPool) {
-						fillRowPools(&d, opt.MasterFiles)
+						pools.fill(&d)
 					}
 					push(modReplayInput{unix: d.EventTs, ev: modifierEventFromRow(&d), zone: d.Zone})
 				}
@@ -334,6 +335,7 @@ func StreamModifierLog(files []string, opt ModifierReplayOptions, compare bool, 
 	if r.err != nil {
 		return nil, r.err
 	}
+	res.Incomplete = append(res.Incomplete, pools.notes...)
 	if late > 0 {
 		res.Incomplete = append(res.Incomplete,
 			fmt.Sprintf("%d inputs more than %ds out of event-time order, fed late", late, modReplayReorder))
@@ -561,38 +563,73 @@ func modifierEventFromRow(d *deriveEventsDeviation) modifierEvent {
 	}
 }
 
-// fillRowPools gives a row written before the pool fields its move rolls,
-// pool sizes and observed indices, from the first of mfs whose pools for
-// the row's (displayed) species and form reproduce its logged derived moves:
-// each slot with a derived move logged must be pool[IndexFor(roll,
-// len(pool))]. The rolls are recomputed from the encounter id, the walk and
-// the form (Java's retry loop ignored). A row no file reproduces, or with no
-// derived move, is left without pool data.
-func fillRowPools(d *deriveEventsDeviation, mfs []MasterFileData) {
-	if len(mfs) == 0 || (d.DerivedMove1 == 0 && d.DerivedMove2 == 0) {
+// modReplayPools resolves the pool data of rows written before it was
+// logged from the masterfiles, given in load order (oldest first). A row
+// takes the current file when its pools for the row's (displayed) species
+// and form reproduce the row's logged derived moves (each slot with a
+// derived move logged must be pool[IndexFor(roll, len(pool))]); otherwise
+// the first later file that does, which becomes current; otherwise no pool
+// data. The cursor never moves back: a row from a newer file often also
+// fits an older one (the roll can give the same move under both sizes), and
+// sending it back would look like a reload to the detector. A file passed
+// over without resolving a row is noted: the files were likely given out of
+// order.
+type modReplayPools struct {
+	files []MasterFileData
+	cur   int
+	used  []bool
+	notes []string
+}
+
+func newModReplayPools(files []MasterFileData) *modReplayPools {
+	return &modReplayPools{files: files, used: make([]bool, len(files))}
+}
+
+// fill sets d's move rolls, pool sizes and observed indices from the file
+// that resolves it. The rolls are recomputed from the encounter id, the walk
+// and the form (Java's retry loop ignored). A row with no derived move is
+// left without pool data.
+func (p *modReplayPools) fill(d *deriveEventsDeviation) {
+	if len(p.files) == 0 || (d.DerivedMove1 == 0 && d.DerivedMove2 == 0) {
 		return
 	}
 	draw := encounter.Derive(d.EncounterID, d.Boosted, d.Strong, d.Form)
 	md := draw.MoveDraw(1, 1) // one Next(31) per slot, the rolls
+	for j := p.cur; j < len(p.files); j++ {
+		if !setRowPools(d, p.files[j], md) {
+			continue
+		}
+		for k := p.cur; k < j; k++ {
+			if !p.used[k] {
+				p.notes = append(p.notes, fmt.Sprintf(
+					"masterfile %d resolved no row before a later one did (give -masterfile oldest first)", k+1))
+			}
+		}
+		p.cur, p.used[j] = j, true
+		return
+	}
+}
+
+// setRowPools sets d's pool data from mf when mf's pools reproduce d's
+// logged derived moves under md's rolls, and reports whether they did.
+func setRowPools(d *deriveEventsDeviation, mf MasterFileData, md encounter.MoveDraw) bool {
+	quick, charged, ok := movePoolsFor(mf, int16(d.PokemonID), int16(d.Form))
 	fits := func(pool []int, roll, move int32) bool {
 		return move == 0 || pool[encounter.IndexFor(roll, int32(len(pool)))] == int(move)
 	}
-	for _, mf := range mfs {
-		quick, charged, ok := movePoolsFor(mf, int16(d.PokemonID), int16(d.Form))
-		if !ok || !fits(quick, md.QuickRoll, d.DerivedMove1) || !fits(charged, md.ChargedRoll, d.DerivedMove2) {
-			continue
-		}
-		d.QuickRoll, d.ChargedRoll = md.QuickRoll, md.ChargedRoll
-		d.QuickPool, d.ChargedPool = len(quick), len(charged)
-		d.ObsQuickIdx, d.ObsChargedIdx = nil, nil
-		if i := modPoolIndex(quick, d.ObservedMove1); i != modIdxNone {
-			d.ObsQuickIdx = &i
-		}
-		if i := modPoolIndex(charged, d.ObservedMove2); i != modIdxNone {
-			d.ObsChargedIdx = &i
-		}
-		return
+	if !ok || !fits(quick, md.QuickRoll, d.DerivedMove1) || !fits(charged, md.ChargedRoll, d.DerivedMove2) {
+		return false
 	}
+	d.QuickRoll, d.ChargedRoll = md.QuickRoll, md.ChargedRoll
+	d.QuickPool, d.ChargedPool = len(quick), len(charged)
+	d.ObsQuickIdx, d.ObsChargedIdx = nil, nil
+	if i := modPoolIndex(quick, d.ObservedMove1); i != modIdxNone {
+		d.ObsQuickIdx = &i
+	}
+	if i := modPoolIndex(charged, d.ObservedMove2); i != modIdxNone {
+		d.ObsChargedIdx = &i
+	}
+	return true
 }
 
 // modifierSightingFromRow is the learner's event for a sighting row.

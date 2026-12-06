@@ -698,7 +698,12 @@ the same everywhere.
   `charged_pool` (sizes) and `obs_quick_index`, `obs_charged_index` (-1 = not
   in the pool; absent = not reported or unresolved). `modreplay -masterfile`
   resolves pools for logs written before (rolls are recomputed from the
-  encounter id, the walk and the form).
+  encounter id, the walk and the form). The files are given in load order,
+  oldest first; a row takes the current file when its pools reproduce the
+  row's logged derived moves, else the first later file that does, which
+  becomes current, and never an earlier one (a newer file's row often fits
+  an older one too, which would look like a reload). A file passed over
+  without resolving a row is reported as incomplete.
 
 **Not included.** Rebuilding the new pool from the inferred size and the
 out-of-pool moves' indices, and deriving with it before the masterfile
