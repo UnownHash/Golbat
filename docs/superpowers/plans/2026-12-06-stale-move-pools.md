@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Runs only with `[derivation_modifiers]` on (it is part of the learner); no new config key. With the learner off, `applyDerivedMoves` costs one extra atomic load and nil check.
-- Thresholds (spec §13, constants in `derive_modifiers_pool.go`): out-of-pool distinct cells `modPoolOutCells = 3`; ring `modPoolRing = 16`, minimum `modPoolMinRing = 8`; candidate sizes N+1..N+4 (`modPoolMaxGrowth = 4`); N may fit at most half the ring; clear after `modPoolExpiry = 48 * time.Hour` with no out-of-pool move; an unflagged track is dropped after `2 × Unseen` with no out-of-pool move.
+- Thresholds (spec §13, constants in `derive_modifiers_pool.go`): out-of-pool distinct cells `modPoolOutCells = 3`; ring `modPoolRing = 16`, minimum `modPoolMinRing = 8`; candidate sizes N+1..N+4 (`modPoolMaxGrowth = 4`). Stale (rulings in the ledger): ≥ 3 out-of-pool cells, in-pool ring ≥ 8, the smallest M fits every in-pool entry, every out-of-pool ring entry lands at index ≥ N under M, and either (N ≥ 2 and N fits at most half the in-pool ring) or the out-of-pool ring is full (16). Only checks whose IVs agree are evidence. Clear after `modPoolExpiry = 48 * time.Hour` with no out-of-pool move; an unflagged track is dropped after `2 × Unseen` with no out-of-pool move.
 - Key is (PokemonID, Form, slot), never zone or strong: a masterfile is global and pools do not depend on the walk.
 - An encounter whose observed move equals the move of a **confirmed** move pin for the same species, form and slot (any zone, paused or not) is left out of the ring. Candidates are not consulted (a stale pool spawns many).
 - `modifierEvent` stays pointer-free. Decode path: no new allocation, map or channel; `TestDerivationAdjustNoAllocs` keeps passing; add an equivalent no-alloc test for the stale lookup.
@@ -134,18 +134,18 @@
 ### Task 4: Replay with a masterfile, verify report, docs
 
 **Files:**
-- Modify: `decoder/masterfile.go` (`func LoadMasterFile(path string) error` — reads a file and installs it like `loadMasterFileBytes`), `decoder/derive_modifiers_replay.go`, `tools/modreplay/main.go` (`-masterfile`), `tools/eventreplay.py`, `CLAUDE.md` (layout line for `derive_modifiers_pool.go`), `config.toml.example` (learner text: stale pools), `docs/design/README.md` (no status change)
+- Modify: `decoder/masterfile.go` (`func ParseMasterFile(path string) (MasterFileData, error)` — reads and parses a file without installing it; `loadMasterFileBytes` shares the parsing), `decoder/derive_modifiers_replay.go`, `tools/modreplay/main.go` (`-masterfile`), `tools/eventreplay.py`, `CLAUDE.md` (layout line for `derive_modifiers_pool.go`), `config.toml.example` (learner text: stale pools), `docs/design/README.md` (no status change)
 - Test: `decoder/derive_modifiers_replay_test.go`, `tools/test_eventreplay.py`
 
 **Interfaces:**
 - Consumes: Task 1 row fields, Task 2 trace rows.
 - Produces:
-  - `modreplay -masterfile FILE`: installs FILE as the masterfile before the replay; a check or deviation row without `quick_pool` then gets its rolls from `encounter.Derive(encounter_id, boosted, strong, form).MoveDraw(...)` and its pool sizes and observed indices from `movePoolsFor` of the row's species and form. Without the flag such rows carry no pool data (the detector ignores them).
-  - `verify`: `stale_pool` rows form modifiers whose scope matches a row by `pokemon_id` and `form` only (any zone, any `strong`); `pool_stale` acts as confirmed-and-covering, `pool_cleared` as ended. Each first encounter in scope while stale counts in the slot's dimension: published move 0 → `withheld`, published ≠ observed → `wrong`, published = observed → `correct`. No `missed`, no delays.
+  - `modreplay -masterfile FILE` (repeatable; `ModifierReplayOptions.MasterFiles []MasterFileData`): a check or deviation row without `quick_pool` gets its rolls from `encounter.Derive(encounter_id, boosted, strong, form).MoveDraw(...)` and its pool sizes and observed indices from the first given masterfile whose pools reproduce the row's logged `derived_move_1` and `derived_move_2` (`pool[IndexFor(roll, len(pool))]`, via `movePoolsFor`); when none does (or no flag), the row carries no pool data (pool 0; the detector ignores it). So a log spanning a masterfile reload replays with both versions given. `-compare` also compares `pool_stale` and `pool_cleared`.
+  - `verify`: `stale_pool` rows form modifiers whose scope matches a row by `pokemon_id` and `form` only (any zone, any `strong`); `pool_stale` acts as confirmed-and-covering, `pool_cleared` as ended, and a `start` row ends an open stale episode with reason `restart` (stale pools are in memory only). Each first encounter in scope while stale counts in the slot's dimension: published move 0 → `withheld`, published ≠ observed → `wrong`, published = observed → `correct`. No `missed`, no delays.
 
 - [ ] **Step 1: Write the failing tests**
-  - `TestModReplayMasterFileFillsOldRows`: rows written without the new fields (strip them from a simulated log), a masterfile file written by the test with a quick pool of 3, encounters generated for a game pool of 4 → replay with `-masterfile` emits `pool_stale`; without it, none.
-  - `test_verify_stale_pool`: a `pool_stale` row for 185/0 quick, then first encounters of 185/0 in two zones, one published 0 and one published ≠ observed, then `pool_cleared` → `withheld=1 wrong=1`; an encounter after the clear is not counted.
+  - `TestModReplayMasterFileFillsOldRows`: rows written without the new fields (strip them from a simulated log), a masterfile file written by the test with a quick pool of 3, encounters generated for a game pool of 4 → replay with `-masterfile` emits `pool_stale`; without it, none. `TestModReplayMasterFilesPickByDerivedMove`: rows from before and after a pool change (derived moves logged from a 3-move and then a 4-move pool), both masterfiles given → each row resolves to its own version, the replay emits `pool_stale` then `pool_cleared reason=reload`.
+  - `test_verify_stale_pool`: a `pool_stale` row for 185/0 quick, then first encounters of 185/0 in two zones, one published 0 and one published ≠ observed, then `pool_cleared` → `withheld=1 wrong=1`; an encounter after the clear is not counted. `test_verify_stale_pool_restart`: a `start` row mid-episode ends it (timeline shows `ended reason=restart`) and later encounters are not counted.
 - [ ] **Step 2: Run; expect FAIL.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run the full suite, `make lint`, gofmt, Python tests; expect PASS / 0 issues.**
