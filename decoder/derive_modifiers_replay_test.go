@@ -393,3 +393,74 @@ func TestModReplayTruncatedLastLine(t *testing.T) {
 		t.Fatal("a malformed line before the last did not fail the replay")
 	}
 }
+
+// An input whose event time is further behind the newest read than the
+// reorder buffer holds is fed out of order and reported.
+func TestModReplayReportsLateInput(t *testing.T) {
+	dir := simulateModifierLog(t, "all")
+	f := replayFiles(t, dir)[0]
+	// The earliest first encounter again, after one well past the newest:
+	// by then everything up to the newest has been fed.
+	var early, newer []byte
+	for _, line := range strings.Split(string(mustRead(t, f)), "\n") {
+		if !strings.Contains(line, `"first":true`) {
+			continue
+		}
+		if early == nil {
+			early = []byte(line)
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatal(err)
+		}
+		m["event_ts"] = m["event_ts"].(float64) + 2*modReplayReorder
+		newer, _ = json.Marshal(m)
+	}
+	if early == nil {
+		t.Fatal("no first-encounter row in the simulated log")
+	}
+	data := append(mustRead(t, f), newer...)
+	data = append(append(append(data, '\n'), early...), '\n')
+	p := filepath.Join(dir, "late.jsonl")
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ReplayModifierLog([]string{p}, ModifierReplayOptions{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(res.Incomplete, func(s string) bool { return strings.HasPrefix(s, "1 inputs more than") }) {
+		t.Fatalf("incomplete %v lacks the late input", res.Incomplete)
+	}
+}
+
+// The second pass reads no further than the first did: lines appended to a
+// file still being written are not read.
+func TestEachReplayLineLimit(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f.jsonl")
+	if err := os.WriteFile(p, []byte("{\"a\":1}\n\n{\"b\":2}\n{\"c\":"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	var lasts []bool
+	collect := func(line []byte, _ int, last bool) error {
+		got = append(got, strings.TrimSpace(string(line)))
+		lasts = append(lasts, last)
+		return nil
+	}
+	if _, err := eachReplayLine(p, 17, collect); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{`{"a":1}`, `{"b":2}`}) || !slices.Equal(lasts, []bool{false, true}) {
+		t.Fatalf("lines %q last %v", got, lasts)
+	}
+}
+
+func mustRead(t *testing.T, p string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}

@@ -588,3 +588,23 @@ applied (missed).
   rows its queue dropped, or submitted after shutdown). The runtime's
   `dropped` field remains the learner's own input queue. Replay and verify
   report either kind as incomplete (`learner dropped`, `events log dropped`).
+
+**Streaming (2026-12-06).** A first live run with `checks = "all"` put both
+tools out of memory: each held every row of the log. Both now read the log in
+two passes. The first reads only the learner's trace rows (few) and notes
+whether any check row exists; the second streams the check, deviation and
+sighting rows.
+- `modreplay` feeds the learner through a reorder buffer of 10 minutes of
+  event time (rows are written in arrival order, so event time is only nearly
+  sorted); an input later than that is fed out of order and reported as
+  incomplete. Trace rows go straight to stdout. The second pass reads no more
+  of each file than the first did, so a file still being written is read the
+  same both times. `ReplayModifierLog` (tests) still collects the rows;
+  `StreamModifierLog` is the streaming entry point.
+- `verify` builds each modifier's state history from the trace (state as of
+  a time is a bisection) and judges each check row on its own as it streams
+  past, keeping only counts and each episode's earliest and latest
+  effect-showing deviation. Raw lines are prefiltered by kind before decoding,
+  and check rows that are not first encounters are not decoded.
+- Memory no longer grows with the log; what remains is fixed (for
+  `modreplay`, the decoder package's own data, about 150 MB of heap).

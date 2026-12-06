@@ -2,8 +2,10 @@ package decoder
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"compress/gzip"
+	"container/heap"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,10 +33,13 @@ type ModifierReplayOptions struct {
 
 // ModifierReplayResult is a replay's output. Rows are the learner's trace
 // rows in the events log's own format (kind "modifier"; state rows are not
-// replayed). Compared counts replayed transitions matched to a logged one,
-// Mismatched the replayed and logged transitions left unmatched.
+// replayed), collected by ReplayModifierLog only; StreamModifierLog hands
+// each to its emit instead and only counts them in RowCount. Compared counts
+// replayed transitions matched to a logged one, Mismatched the replayed and
+// logged transitions left unmatched.
 type ModifierReplayResult struct {
 	Rows       []json.RawMessage
+	RowCount   int
 	Incomplete []string
 	Compared   int
 	Mismatched int
@@ -43,6 +48,12 @@ type ModifierReplayResult struct {
 // modReplayTolerance is how far apart in event time a replayed transition and
 // its logged twin may be.
 const modReplayTolerance = 60
+
+// modReplayReorder is how far behind the latest event time read an input is
+// held before it is fed: rows are written in arrival order, so event time is
+// only nearly sorted. An input arriving later than this is fed out of order
+// and reported.
+const modReplayReorder = 10 * 60
 
 // modReplayCompared are the events compared: the learner's transitions.
 var modReplayCompared = []string{"candidate", "confirmed", "ended", "zone_wide_on", "zone_wide_off",
@@ -54,118 +65,97 @@ type modReplayStart struct {
 	params *deriveEventsModParams
 }
 
-// modReplayInput is one row the replay feeds, with its time order.
+// modReplayInput is one row the replay feeds, with its time order (seq is
+// the read order, which breaks ties as a stable sort would).
 type modReplayInput struct {
 	unix int64
+	seq  int64
 	ev   modifierEvent
 	zone string
 }
 
-// ReplayModifierLog runs the real learner over the derivation events log in
-// files (plain or .gz; processed in name order) and returns its trace. Check
-// and deviation rows that are first encounters, and sighting rows, become
-// learner events in event-time order; the learner is swept at each whole
-// minute of event time crossed, as the live worker sweeps each minute. With
-// compare, each replayed transition is matched to a logged one.
+// modReplayTr is a transition kept for the compare.
+type modReplayTr struct {
+	unix      int64
+	event, id string
+}
+
+// modReplayQueue is a min-heap of inputs by (unix, seq).
+type modReplayQueue []modReplayInput
+
+func (q modReplayQueue) Len() int { return len(q) }
+func (q modReplayQueue) Less(i, j int) bool {
+	return q[i].unix < q[j].unix || (q[i].unix == q[j].unix && q[i].seq < q[j].seq)
+}
+func (q modReplayQueue) Swap(i, j int) { q[i], q[j] = q[j], q[i] }
+func (q *modReplayQueue) Push(x any)   { *q = append(*q, x.(modReplayInput)) }
+func (q *modReplayQueue) Pop() any {
+	old := *q
+	x := old[len(old)-1]
+	*q = old[:len(old)-1]
+	return x
+}
+
+// modReplayScan is what the first pass reads: the learner's own rows.
+type modReplayScan struct {
+	starts                            []modReplayStart
+	logged                            []modReplayTr // compared transitions in range
+	maxTs, lastEnded                  int64
+	haveCheck, dropped, writerDropped bool
+	size                              map[string]int64 // bytes read per file
+}
+
+var (
+	modReplayKindModifier  = []byte(`"kind":"modifier"`)
+	modReplayKindCheck     = []byte(`"kind":"check"`)
+	modReplayKindDeviation = []byte(`"kind":"deviation"`)
+	modReplayKindSighting  = []byte(`"kind":"sighting"`)
+	modReplayFirst         = []byte(`"first":true`)
+)
+
+// ReplayModifierLog is StreamModifierLog with the rows collected in Rows.
 func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) (*ModifierReplayResult, error) {
+	var rows []json.RawMessage
+	res, err := StreamModifierLog(files, opt, compare, func(row []byte) error {
+		rows = append(rows, row)
+		return nil
+	})
+	if res != nil {
+		res.Rows = rows
+	}
+	return res, err
+}
+
+// StreamModifierLog runs the real learner over the derivation events log in
+// files (plain or .gz; processed in name order) and hands each trace row to
+// emit (a fresh slice it may keep). Check and deviation rows that are first
+// encounters, and sighting rows, become learner events in event-time order;
+// the learner is swept at each whole minute of event time crossed, as the
+// live worker sweeps each minute. With compare, each replayed transition is
+// matched to a logged one.
+//
+// Memory does not grow with the log: a first pass reads only the learner's
+// own rows (start, dropped, transitions), a second streams the inputs
+// through a reorder buffer of modReplayReorder of event time. The second
+// pass reads no more of each file than the first did, so a file still being
+// written is read the same both times.
+func StreamModifierLog(files []string, opt ModifierReplayOptions, compare bool, emit func([]byte) error) (*ModifierReplayResult, error) {
 	files = slices.Clone(files)
 	slices.Sort(files)
 
-	var inputs []modReplayInput
-	var logged []*deriveEventsModifierRow
-	var starts []modReplayStart
-	var maxTs, lastEnded int64
-	haveCheck, dropped, writerDropped := false, false, false
-	var truncated []string
-	for _, f := range files {
-		rows, err := readReplayFile(f)
-		if err != nil {
-			return nil, err
-		}
-		for i, line := range rows {
-			if !json.Valid(line) {
-				if i == len(rows)-1 {
-					truncated = append(truncated, "truncated line in "+filepath.Base(f))
-					break
-				}
-				return nil, fmt.Errorf("%s: line %d: malformed JSON", f, i+1)
-			}
-			var head struct {
-				Kind string `json:"kind"`
-			}
-			if err := json.Unmarshal(line, &head); err != nil {
-				return nil, fmt.Errorf("%s: %w", f, err)
-			}
-			switch head.Kind {
-			case "check", "deviation":
-				var d deriveEventsDeviation
-				if err := json.Unmarshal(line, &d); err != nil {
-					return nil, fmt.Errorf("%s: %w", f, err)
-				}
-				haveCheck = haveCheck || head.Kind == "check"
-				if d.First && modReplayInRange(d.EventTs, opt) {
-					inputs = append(inputs, modReplayInput{d.EventTs, modifierEventFromRow(&d), d.Zone})
-				}
-			case "sighting":
-				var s deriveEventsSighting
-				if err := json.Unmarshal(line, &s); err != nil {
-					return nil, fmt.Errorf("%s: %w", f, err)
-				}
-				if s.EventTs == 0 {
-					s.EventTs = s.Ts
-				}
-				if modReplayInRange(s.EventTs, opt) {
-					inputs = append(inputs, modReplayInput{s.EventTs, modifierSightingFromRow(&s), s.Zone})
-				}
-			case "modifier":
-				var m deriveEventsModifierRow
-				if err := json.Unmarshal(line, &m); err != nil {
-					return nil, fmt.Errorf("%s: %w", f, err)
-				}
-				if m.EventTs == 0 {
-					m.EventTs = m.Ts
-				}
-				switch m.Event {
-				case "start":
-					if m.Params != nil {
-						starts = append(starts, modReplayStart{m.EventTs, m.Params})
-					}
-				case "dropped":
-					dropped = dropped || m.Dropped > 0
-					writerDropped = writerDropped || m.EventsDropped > 0 || m.LinesDropped > 0 || m.TraceDropped > 0
-				case "ended":
-					if opt.To.IsZero() || m.EventTs < opt.To.Unix() {
-						lastEnded = max(lastEnded, m.EventTs)
-					}
-				}
-				if modReplayInRange(m.EventTs, opt) {
-					maxTs = max(maxTs, m.EventTs)
-					logged = append(logged, &m)
-				}
-			}
-		}
+	sc, err := scanModifierLog(files, opt)
+	if err != nil {
+		return nil, err
 	}
-	slices.SortStableFunc(inputs, func(a, b modReplayInput) int {
-		switch {
-		case a.unix < b.unix:
-			return -1
-		case a.unix > b.unix:
-			return 1
-		}
-		return 0
-	})
 	// The live learner is in memory: every start row is a restart with an
 	// empty learner. Rows before the first start row were fed to a learner
 	// the log does not show, so they are used only with no start row at all.
-	slices.SortStableFunc(starts, func(a, b modReplayStart) int { return cmp.Compare(a.unix, b.unix) })
-	if len(starts) > 0 {
-		inputs = slices.DeleteFunc(inputs, func(in modReplayInput) bool { return in.unix < starts[0].unix })
-	}
+	slices.SortStableFunc(sc.starts, func(a, b modReplayStart) int { return cmp.Compare(a.unix, b.unix) })
 
 	res := &ModifierReplayResult{}
 	var params *deriveEventsModParams
-	if len(starts) > 0 {
-		params = starts[0].params
+	if len(sc.starts) > 0 {
+		params = sc.starts[0].params
 	}
 	if params == nil {
 		res.Incomplete = append(res.Incomplete, "no start row")
@@ -174,16 +164,15 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 	if params != nil {
 		checks = params.Checks
 	}
-	if (params == nil && !haveCheck) || (params != nil && checks != "all") {
+	if (params == nil && !sc.haveCheck) || (params != nil && checks != "all") {
 		res.Incomplete = append(res.Incomplete, "checks=deviations: agreements missing")
 	}
-	if dropped {
+	if sc.dropped {
 		res.Incomplete = append(res.Incomplete, "learner dropped")
 	}
-	if writerDropped {
+	if sc.writerDropped {
 		res.Incomplete = append(res.Incomplete, "events log dropped")
 	}
-	res.Incomplete = append(res.Incomplete, truncated...)
 
 	paramsFor := func(row *deriveEventsModParams) modifierParams {
 		p := defaultModifierParams()
@@ -206,29 +195,40 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 		return p
 	}
 
-	// The learner at the first input uses the latest start row at or before
-	// it; later in-range start rows restart it.
+	r := &modReplay{res: res, emit: emit, compare: compare, cells: make(map[s2.CellID]struct{})}
+	maxTs := sc.maxTs
+	var p modifierParams
 	var restarts []modReplayStart
-	var cur *deriveEventsModParams
-	if len(inputs) > 0 {
-		cur = params
-		for _, st := range starts {
-			switch {
-			case st.unix <= inputs[0].unix:
-				cur = st.params
-			case modReplayInRange(st.unix, opt):
-				restarts = append(restarts, st)
-			}
+	started := false
+	var lastFed int64
+	late := 0
+	feed := func(in modReplayInput) {
+		if len(sc.starts) > 0 && in.unix < sc.starts[0].unix {
+			return
 		}
-	}
-	p := paramsFor(cur)
-	r := &modReplay{l: newModifierLearner(p), res: res, cells: make(map[s2.CellID]struct{})}
-	r.l.tracing = true
-	if len(inputs) > 0 {
-		r.add(modifierParamsRow(p, checks, inputs[0].unix))
-		r.next = (inputs[0].unix/60 + 1) * 60
-	}
-	for _, in := range inputs {
+		if !started {
+			// The learner at the first input uses the latest start row at or
+			// before it; later in-range start rows restart it.
+			started = true
+			cur := params
+			for _, st := range sc.starts {
+				switch {
+				case st.unix <= in.unix:
+					cur = st.params
+				case modReplayInRange(st.unix, opt):
+					restarts = append(restarts, st)
+				}
+			}
+			p = paramsFor(cur)
+			r.l = newModifierLearner(p)
+			r.l.tracing = true
+			r.add(modifierParamsRow(p, checks, in.unix))
+			r.next = (in.unix/60 + 1) * 60
+		}
+		if in.unix < lastFed {
+			late++
+		}
+		lastFed = max(lastFed, in.unix)
 		for len(restarts) > 0 && restarts[0].unix <= in.unix {
 			r.sweepTo(restarts[0].unix)
 			p = paramsFor(restarts[0].params)
@@ -242,15 +242,83 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 		r.drain(r.l.feed(in.ev, r.zone(in.ev.Cell, in.zone)))
 		maxTs = max(maxTs, in.unix)
 	}
-	if len(inputs) > 0 {
+
+	var q modReplayQueue
+	var seq, newest int64
+	push := func(in modReplayInput) {
+		in.seq = seq
+		seq++
+		heap.Push(&q, in)
+		newest = max(newest, in.unix)
+		for q.Len() > 0 && q[0].unix <= newest-modReplayReorder && r.err == nil {
+			feed(heap.Pop(&q).(modReplayInput))
+		}
+	}
+	for _, f := range files {
+		truncated, err := eachReplayLine(f, sc.size[f], func(line []byte, n int, last bool) error {
+			bad := func() error {
+				if last {
+					return errModReplayTruncated
+				}
+				return fmt.Errorf("%s: line %d: malformed JSON", f, n)
+			}
+			isCheck := bytes.Contains(line, modReplayKindCheck) || bytes.Contains(line, modReplayKindDeviation)
+			switch {
+			case isCheck && bytes.Contains(line, modReplayFirst):
+				var d deriveEventsDeviation
+				if json.Unmarshal(line, &d) != nil {
+					return bad()
+				}
+				if (d.Kind == "check" || d.Kind == "deviation") && d.First && modReplayInRange(d.EventTs, opt) {
+					push(modReplayInput{unix: d.EventTs, ev: modifierEventFromRow(&d), zone: d.Zone})
+				}
+			case bytes.Contains(line, modReplayKindSighting):
+				var s deriveEventsSighting
+				if json.Unmarshal(line, &s) != nil {
+					return bad()
+				}
+				if s.Kind != "sighting" {
+					break
+				}
+				if s.EventTs == 0 {
+					s.EventTs = s.Ts
+				}
+				if modReplayInRange(s.EventTs, opt) {
+					push(modReplayInput{unix: s.EventTs, ev: modifierSightingFromRow(&s), zone: s.Zone})
+				}
+			default:
+				if !json.Valid(line) {
+					return bad()
+				}
+			}
+			return r.err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if truncated {
+			res.Incomplete = append(res.Incomplete, "truncated line in "+filepath.Base(f))
+		}
+	}
+	for q.Len() > 0 && r.err == nil {
+		feed(heap.Pop(&q).(modReplayInput))
+	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	if late > 0 {
+		res.Incomplete = append(res.Incomplete,
+			fmt.Sprintf("%d inputs more than %ds out of event-time order, fed late", late, modReplayReorder))
+	}
+	if started {
 		// A modifier's end is stamped with its last-seen time, and the live
 		// worker swept at least until it had been unseen long enough, so
 		// sweep as far as the last logged end implies (never further than
 		// that evidence), and at least over the logged rows' time. Never
 		// past To.
 		horizon := maxTs
-		if lastEnded > 0 {
-			horizon = max(horizon, lastEnded+int64(max(p.Unseen, p.Window)/time.Second)+60)
+		if sc.lastEnded > 0 {
+			horizon = max(horizon, sc.lastEnded+int64(max(p.Unseen, p.Window)/time.Second)+60)
 		}
 		horizon = (horizon + 59) / 60 * 60
 		if !opt.To.IsZero() {
@@ -258,10 +326,63 @@ func ReplayModifierLog(files []string, opt ModifierReplayOptions, compare bool) 
 		}
 		r.sweepTo(horizon)
 	}
+	if r.err != nil {
+		return nil, r.err
+	}
 	if compare {
-		res.Compared, res.Mismatched = compareModifierRows(res.Rows, logged)
+		res.Compared, res.Mismatched = compareModifierRows(r.replayed, sc.logged)
 	}
 	return res, nil
+}
+
+// errModReplayTruncated ends a file's lines at a malformed last line.
+var errModReplayTruncated = fmt.Errorf("truncated last line")
+
+// scanModifierLog is the first pass: the learner's own rows, whether any
+// check row exists, and how many bytes of each file were read.
+func scanModifierLog(files []string, opt ModifierReplayOptions) (*modReplayScan, error) {
+	sc := &modReplayScan{size: make(map[string]int64, len(files))}
+	for _, f := range files {
+		n, err := countReplayFile(f, func(line []byte) {
+			if !bytes.Contains(line, modReplayKindModifier) {
+				if !sc.haveCheck && bytes.Contains(line, modReplayKindCheck) {
+					sc.haveCheck = true
+				}
+				return
+			}
+			var m deriveEventsModifierRow
+			if json.Unmarshal(line, &m) != nil || m.Kind != "modifier" {
+				return // the second pass reports it
+			}
+			if m.EventTs == 0 {
+				m.EventTs = m.Ts
+			}
+			switch m.Event {
+			case "start":
+				if m.Params != nil {
+					sc.starts = append(sc.starts, modReplayStart{m.EventTs, m.Params})
+				}
+			case "dropped":
+				sc.dropped = sc.dropped || m.Dropped > 0
+				sc.writerDropped = sc.writerDropped || m.EventsDropped > 0 || m.LinesDropped > 0 || m.TraceDropped > 0
+			case "ended":
+				if opt.To.IsZero() || m.EventTs < opt.To.Unix() {
+					sc.lastEnded = max(sc.lastEnded, m.EventTs)
+				}
+			}
+			if modReplayInRange(m.EventTs, opt) {
+				sc.maxTs = max(sc.maxTs, m.EventTs)
+				if slices.Contains(modReplayCompared, m.Event) {
+					sc.logged = append(sc.logged, modReplayTr{m.EventTs, m.Event, m.ID})
+				}
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		sc.size[f] = n
+	}
+	return sc, nil
 }
 
 func modReplayInRange(unix int64, opt ModifierReplayOptions) bool {
@@ -271,10 +392,14 @@ func modReplayInRange(unix int64, opt ModifierReplayOptions) bool {
 
 // modReplay is a replay's learner and its bookkeeping.
 type modReplay struct {
-	l     *modifierLearner
-	res   *ModifierReplayResult
-	next  int64 // next whole minute to sweep at
-	cells map[s2.CellID]struct{}
+	l        *modifierLearner
+	res      *ModifierReplayResult
+	emit     func([]byte) error
+	err      error // emit's first error; the replay stops
+	compare  bool
+	replayed []modReplayTr
+	next     int64 // next whole minute to sweep at
+	cells    map[s2.CellID]struct{}
 }
 
 // zone is the zone the learner sees for cell: the row's, else the zone at the
@@ -317,29 +442,40 @@ func (r *modReplay) add(row *deriveEventsModifierRow) {
 	if row.EventTs == 0 {
 		row.EventTs = row.Ts
 	}
+	if r.compare && slices.Contains(modReplayCompared, row.Event) {
+		r.replayed = append(r.replayed, modReplayTr{row.EventTs, row.Event, row.ID})
+	}
+	r.res.RowCount++
+	if r.err != nil {
+		return
+	}
 	data, err := json.Marshal(row)
 	if err != nil {
 		return // plain structs: cannot fail
 	}
-	r.res.Rows = append(r.res.Rows, data)
+	r.err = r.emit(data)
 }
 
 // compareModifierRows matches each replayed transition to an unused logged
 // one with the same id and event within modReplayTolerance of event time. It
 // returns the matches and the replayed and logged transitions left over.
-func compareModifierRows(replayed []json.RawMessage, logged []*deriveEventsModifierRow) (compared, mismatched int) {
+func compareModifierRows(replayed, logged []modReplayTr) (compared, mismatched int) {
+	// Logged transitions by (id, event), in log order.
+	type key struct{ id, event string }
+	byKey := make(map[key][]int)
+	for i, l := range logged {
+		k := key{l.id, l.event}
+		byKey[k] = append(byKey[k], i)
+	}
 	used := make([]bool, len(logged))
-	for _, raw := range replayed {
-		var row deriveEventsModifierRow
-		if json.Unmarshal(raw, &row) != nil || !slices.Contains(modReplayCompared, row.Event) {
-			continue
-		}
+	for _, row := range replayed {
 		best, bestD := -1, int64(math.MaxInt64)
-		for i, l := range logged {
-			if used[i] || l.Event != row.Event || l.ID != row.ID {
+		for _, i := range byKey[key{row.id, row.event}] {
+			l := logged[i]
+			if used[i] {
 				continue
 			}
-			if d := max(l.EventTs-row.EventTs, row.EventTs-l.EventTs); d <= modReplayTolerance && d < bestD {
+			if d := max(l.unix-row.unix, row.unix-l.unix); d <= modReplayTolerance && d < bestD {
 				best, bestD = i, d
 			}
 		}
@@ -350,8 +486,8 @@ func compareModifierRows(replayed []json.RawMessage, logged []*deriveEventsModif
 		used[best] = true
 		compared++
 	}
-	for i, l := range logged {
-		if !used[i] && slices.Contains(modReplayCompared, l.Event) {
+	for i := range logged {
+		if !used[i] {
 			mismatched++
 		}
 	}
@@ -411,34 +547,88 @@ func dimStateFromLabel(s string) dimState {
 	return dimNoOpinion
 }
 
-// readReplayFile returns the non-empty lines of a plain or gzipped file.
-func readReplayFile(path string) ([][]byte, error) {
+// openReplayFile opens a plain or gzipped file for reading.
+func openReplayFile(path string) (io.Reader, func(), error) {
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer func() { _ = f.Close() }()
-	var in io.Reader = f
-	if strings.HasSuffix(path, ".gz") {
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		defer func() { _ = gz.Close() }()
-		in = gz
+	if !strings.HasSuffix(path, ".gz") {
+		return f, func() { _ = f.Close() }, nil
 	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return gz, func() { _ = gz.Close(); _ = f.Close() }, nil
+}
+
+// countReplayFile calls fn with each non-empty line of a plain or gzipped
+// file (valid only during the call) and returns the bytes read.
+func countReplayFile(path string, fn func(line []byte)) (int64, error) {
+	in, closeFn, err := openReplayFile(path)
+	if err != nil {
+		return 0, err
+	}
+	defer closeFn()
 	br := bufio.NewReaderSize(in, 1<<20)
-	var out [][]byte
+	var n int64
 	for {
 		line, err := br.ReadBytes('\n')
-		if len(strings.TrimSpace(string(line))) > 0 {
-			out = append(out, line)
+		n += int64(len(line))
+		if len(bytes.TrimSpace(line)) > 0 {
+			fn(line)
 		}
 		if err == io.EOF {
-			return out, nil
+			return n, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return 0, fmt.Errorf("%s: %w", path, err)
 		}
 	}
+}
+
+// eachReplayLine calls fn with each non-empty line among the first limit
+// bytes of a plain or gzipped file, its line number and whether it is the
+// last. fn returning errModReplayTruncated on the last line reports the file
+// truncated; any other error stops the read.
+func eachReplayLine(path string, limit int64, fn func(line []byte, n int, last bool) error) (truncated bool, err error) {
+	in, closeFn, err := openReplayFile(path)
+	if err != nil {
+		return false, err
+	}
+	defer closeFn()
+	br := bufio.NewReaderSize(io.LimitReader(in, limit), 1<<20)
+	next := func() ([]byte, error) {
+		line, err := br.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if err == io.EOF && len(line) == 0 {
+			return nil, io.EOF
+		}
+		return line, nil
+	}
+	cur, err := next()
+	for n := 1; err == nil; n++ {
+		var ahead []byte
+		ahead, err = next()
+		if err != nil && err != io.EOF {
+			return false, err
+		}
+		if len(bytes.TrimSpace(cur)) > 0 {
+			switch ferr := fn(cur, n, err == io.EOF); {
+			case ferr == errModReplayTruncated:
+				return true, nil
+			case ferr != nil:
+				return false, ferr
+			}
+		}
+		cur = ahead
+	}
+	if err == io.EOF {
+		return false, nil
+	}
+	return false, err
 }

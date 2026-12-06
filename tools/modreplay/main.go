@@ -41,19 +41,20 @@ func main() {
 		fatal(err)
 	}
 
-	res, err := decoder.ReplayModifierLog(flag.Args(), opt, compare)
+	out := bufio.NewWriter(os.Stdout)
+	res, err := decoder.StreamModifierLog(flag.Args(), opt, compare, func(row []byte) error {
+		if _, err := out.Write(row); err != nil {
+			return err
+		}
+		return out.WriteByte('\n')
+	})
 	if err != nil {
 		fatal(err)
-	}
-	out := bufio.NewWriter(os.Stdout)
-	for _, row := range res.Rows {
-		_, _ = out.Write(row)
-		_ = out.WriteByte('\n')
 	}
 	if err := out.Flush(); err != nil {
 		fatal(err)
 	}
-	fmt.Fprintf(os.Stderr, "replayed %d trace rows\n", len(res.Rows))
+	fmt.Fprintf(os.Stderr, "replayed %d trace rows\n", res.RowCount)
 	if compare {
 		fmt.Fprintf(os.Stderr, "compared %d transitions, %d mismatched\n", res.Compared, res.Mismatched)
 	}

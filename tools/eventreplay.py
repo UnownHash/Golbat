@@ -160,16 +160,18 @@ rolls) is not thinned and its end delays read optimistic. The draws use
 Python's random seeded with `seed`, so a run is reproducible.
 """
 import argparse
+import bisect
 import gzip
 import heapq
 import json
 import random
+import re
 import sys
 import zlib
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Iterator
+from typing import Callable, Iterable, Iterator
 
 GZIP_MAGIC = b"\x1f\x8b"
 
@@ -257,11 +259,15 @@ def _bucket_ordered(records: Iterator[dict]) -> Iterator[dict]:
     yield from held
 
 
-def _file_records(path: str, kinds: tuple | None = None) -> Iterator[dict]:
+def _file_records(path: str, kinds: tuple | None = None,
+                  keep: Callable[[bytes], bool] | None = None
+                  ) -> Iterator[dict]:
     """The usable records of one file in file order. A truncated gzip
     stream or an undecodable line warns once for the file. With kinds, a
     row of those kinds with a `ts` is yielded as is (the verify reader);
-    otherwise only deviation and summary rows."""
+    otherwise only deviation and summary rows. With keep, a raw line it
+    rejects is skipped without being decoded (a cheap prefilter; kinds
+    still decide)."""
     warned = False
 
     def warn(what):
@@ -278,6 +284,8 @@ def _file_records(path: str, kinds: tuple | None = None) -> Iterator[dict]:
         try:
             for line in f:
                 if not line.strip():
+                    continue
+                if keep is not None and not keep(line):
                     continue
                 try:
                     rec = json.loads(line)
@@ -310,11 +318,49 @@ def read_records(paths: list[str]) -> Iterator[dict]:
 
 def read_verify_records(paths: list[str]) -> Iterator[dict]:
     """Check, deviation and modifier rows from every file, in time order
-    (summaries and sighting rows are not read)."""
+    (summaries and sighting rows are not read). Holds a bucket of rows per
+    file: verify_paths streams instead."""
     kinds = ("check", "deviation", "modifier")
     return heapq.merge(
         *(_bucket_ordered(_file_records(p, kinds)) for p in paths),
         key=order_key)
+
+
+# Raw-line prefilters (Golbat writes compact JSON; others may space it).
+_KIND_MODIFIER = re.compile(rb'"kind":\s*"modifier"')
+_KIND_CHECK = re.compile(rb'"kind":\s*"check"')
+_KIND_DEVIATION = re.compile(rb'"kind":\s*"deviation"')
+_FIRST = re.compile(rb'"first":\s*true')
+
+
+def read_verify_trace(paths: list[str]) -> tuple[list[dict], bool]:
+    """verify's first pass: the learner's trace rows in time order, and
+    whether the log holds any check row. Other lines are not decoded."""
+    seen_check = False
+
+    def keep(line: bytes) -> bool:
+        nonlocal seen_check
+        if _KIND_MODIFIER.search(line):
+            return True
+        if not seen_check and _KIND_CHECK.search(line):
+            seen_check = True
+        return False
+
+    trace = list(heapq.merge(
+        *(_bucket_ordered(_file_records(p, ("modifier",), keep))
+          for p in paths), key=order_key))
+    return trace, seen_check
+
+
+def read_verify_rows(paths: list[str]) -> Iterator[dict]:
+    """verify's second pass: deviation rows and first-encounter check rows,
+    in file order (verify needs no order for them)."""
+    def keep(line: bytes) -> bool:
+        return bool(_KIND_DEVIATION.search(line) or (
+            _KIND_CHECK.search(line) and _FIRST.search(line)))
+
+    for p in paths:
+        yield from _file_records(p, ("check", "deviation"), keep)
 
 
 # --- detector ---------------------------------------------------------------
@@ -1172,10 +1218,73 @@ def _apply_transition(st: _ModState, row: dict) -> None:
         st.excluded.discard(row.get("cell"))
 
 
+class _History:
+    """A modifier's state over time, from its transitions: the state as of
+    time t takes the transitions strictly before t."""
+
+    def __init__(self):
+        self.times: list = []     # transition times, ascending
+        self.states: list = []    # (status, zone_wide, paused) after each
+        self.cells: dict = {}     # cell -> ([times], [excluded after each])
+
+    def add(self, t: int, row: dict, st: _ModState) -> None:
+        ev = row.get("event")
+        if ev in ("excluded", "readmitted"):
+            times, vals = self.cells.setdefault(row.get("cell"), ([], []))
+            times.append(t)
+            vals.append(ev == "excluded")
+        self.times.append(t)
+        self.states.append((st.status, st.zone_wide, st.paused))
+
+    def at(self, t: int) -> tuple:
+        i = bisect.bisect_left(self.times, t)
+        return self.states[i - 1] if i else ("none", False, False)
+
+    def excluded(self, cell, t: int) -> bool:
+        tv = self.cells.get(cell)
+        if tv is None:
+            return False
+        i = bisect.bisect_left(tv[0], t)
+        return tv[1][i - 1] if i else False
+
+
+def _mod_key(scope: dict, zone: str) -> tuple:
+    if scope.get("all_strong"):
+        return ("all_strong", bool(scope.get("strong")), zone)
+    return (scope.get("pokemon_id"), scope.get("form"),
+            bool(scope.get("strong")), zone)
+
+
+def _row_keys(rec: dict) -> tuple:
+    zone, strong = rec.get("zone", ""), bool(rec.get("strong"))
+    return ((rec.get("pokemon_id"), rec.get("form"), strong, zone),
+            ("all_strong", strong, zone))
+
+
 def verify(records: Iterator[dict]) -> VerifyReport:
+    """verify_streams over one time-ordered stream of check, deviation and
+    modifier rows (held in memory; the command line streams)."""
+    recs = list(records)
+    trace = [r for r in recs if r["kind"] == "modifier"]
+    rows = [r for r in recs if r["kind"] != "modifier"]
+    return verify_streams(trace, rows)
+
+
+def verify_paths(paths: list[str]) -> VerifyReport:
+    """verify_streams over files, in two passes: memory holds the trace and
+    per-modifier counts, never the check rows."""
+    trace, seen_check = read_verify_trace(paths)
+    return verify_streams(trace, read_verify_rows(paths), seen_check)
+
+
+def verify_streams(trace: list[dict], rows: Iterable[dict],
+                   seen_check: bool | None = None) -> VerifyReport:
     """Checks the learner against the log: per modifier its timeline, its
     confirm and end delays, and how its published values compared with the
-    encounters (first encounters only), by dimension.
+    encounters (first encounters only), by dimension. trace is the modifier
+    rows in time order; rows the check and deviation rows in any order
+    (each is judged on its own); seen_check whether the log holds any check
+    row (None: whether rows does).
 
     A first-encounter row is attributed to a modifier when its species
     scope and zone match and its time falls after the modifier's candidate
@@ -1190,70 +1299,42 @@ def verify(records: Iterator[dict]) -> VerifyReport:
     that a paused modifier whose row published nothing counts as withheld
     (the pause is what withholds)."""
     rep = VerifyReport()
-    trans, rows = [], []  # (event_ts, seq, rec)
+    trans = []  # (event_ts, seq, rec)
     dropped = ev_dropped = lines_dropped = trace_dropped = 0
-    seen_modifier = seen_check = False
+    seen_modifier = False
     window_s = Params().window
     start_params = None  # the first start row's params
     active: dict = {}    # id -> a row of it, for modifiers not yet ended
-    for seq, rec in enumerate(records):
+    for seq, rec in enumerate(trace):
         t = _ev_ts(rec)
-        if rec["kind"] == "modifier":
-            seen_modifier = True
-            ev = rec.get("event")
-            if ev == "start":
-                if start_params is None:
-                    start_params = rec.get("params") or {}
-                w = (rec.get("params") or {}).get("window_s")
-                if w:
-                    window_s = w
-                # The live learner is in memory: a start row is a restart,
-                # and every modifier it had is gone.
-                for mid, r0 in active.items():
-                    syn = {k: r0[k] for k in ("type", "scope", "effect",
-                                              "zone") if k in r0}
-                    syn.update(kind="modifier", id=mid, event="ended",
-                               reason="restart", ts=t, event_ts=t)
-                    trans.append((t, seq, syn))
-                active.clear()
-            elif ev == "dropped":
-                dropped += rec.get("dropped", 0) or 0
-                ev_dropped += rec.get("events_dropped", 0) or 0
-                lines_dropped += rec.get("lines_dropped", 0) or 0
-                trace_dropped += rec.get("trace_dropped", 0) or 0
-            elif ev and rec.get("id"):
-                trans.append((t, seq, rec))
-                if ev in ("candidate", "confirmed"):
-                    active[rec["id"]] = rec
-                elif ev == "ended":
-                    active.pop(rec["id"], None)
-        else:
-            if rec["kind"] == "check":
-                seen_check = True
-            rows.append((t, seq, rec))
-
-    if not seen_modifier:
-        rep.incomplete.append("no learner trace (modifier rows) in the log")
-    if dropped:
-        rep.incomplete.append(
-            f"learner dropped {dropped} input events (its queue was full)")
-    if ev_dropped or lines_dropped or trace_dropped:
-        rep.incomplete.append(
-            f"events log dropped: {ev_dropped} events (queue full), "
-            f"{lines_dropped} lines (file outage), {trace_dropped} learner "
-            f"trace rows (queue full)")
-    if start_params is not None:
-        # The start row records the log mode, as the Go replay reads it.
-        if start_params.get("checks") != "all":
-            rep.incomplete.append(
-                "checks=deviations: the log was written without checks=all, "
-                "so agreeing first encounters are missing")
-    elif not seen_check:
-        rep.incomplete.append(
-            "no check rows: the log was written without checks=all, so "
-            "agreeing first encounters are missing")
-    if not trans:
-        return rep
+        seen_modifier = True
+        ev = rec.get("event")
+        if ev == "start":
+            if start_params is None:
+                start_params = rec.get("params") or {}
+            w = (rec.get("params") or {}).get("window_s")
+            if w:
+                window_s = w
+            # The live learner is in memory: a start row is a restart,
+            # and every modifier it had is gone.
+            for mid, r0 in active.items():
+                syn = {k: r0[k] for k in ("type", "scope", "effect",
+                                          "zone") if k in r0}
+                syn.update(kind="modifier", id=mid, event="ended",
+                           reason="restart", ts=t, event_ts=t)
+                trans.append((t, seq, syn))
+            active.clear()
+        elif ev == "dropped":
+            dropped += rec.get("dropped", 0) or 0
+            ev_dropped += rec.get("events_dropped", 0) or 0
+            lines_dropped += rec.get("lines_dropped", 0) or 0
+            trace_dropped += rec.get("trace_dropped", 0) or 0
+        elif ev and rec.get("id"):
+            trans.append((t, seq, rec))
+            if ev in ("candidate", "confirmed"):
+                active[rec["id"]] = rec
+            elif ev == "ended":
+                active.pop(rec["id"], None)
 
     # Identity, timeline and the window each modifier is attributed in.
     first_cand: dict = {}
@@ -1279,23 +1360,20 @@ def verify(records: Iterator[dict]) -> VerifyReport:
     for m in rep.modifiers.values():
         m.dimensions = {_effect_dim(m.effect): dict.fromkeys(OUTCOMES, 0)}
 
-    for m in rep.modifiers.values():
-        m._low = None
-
-    def matches(m, rec):
-        return _in_scope(m.scope, rec) and rec.get("zone", "") == m.zone
-
     def same_effect(a, b):
         return (a.scope == b.scope and a.zone == b.zone
                 and a.effect == b.effect)
 
-    # Episodes: a candidate row opens one, an ended row closes it.
-    episodes = []  # (modifier, candidate_t, confirmed_t, ended_t)
+    # Episodes: a candidate row opens one, an ended row closes it. Each
+    # keeps the earliest effect-showing deviation at or before its confirm
+    # and the latest at or before its end, from the rows pass.
+    episodes = []  # [modifier, candidate_t, confirmed_t, ended_t, low,
+    #               earliest hit <= confirm, latest hit <= end]
     for m in rep.modifiers.values():
         cur = None
         for e in m.timeline:
             if e["event"] == "candidate":
-                cur = [m, e["time"], None, None]
+                cur = [m, e["time"], None, None, None, None, None]
                 episodes.append(cur)
             elif cur is not None and e["event"] == "confirmed" \
                     and cur[2] is None:
@@ -1303,62 +1381,86 @@ def verify(records: Iterator[dict]) -> VerifyReport:
             elif cur is not None and e["event"] == "ended":
                 cur[3] = e["time"]
                 cur = None
-    for m, cand, conf, end in episodes:
+    low_of: dict = {}  # modifier id -> its first episode's low
+    for ep in episodes:
+        m, cand = ep[0], ep[1]
         # Bounded to this episode: not before the candidate window, nor
         # before an earlier episode of the same effect ended.
         low = cand - window_s
-        for m2, c2, _, e2 in episodes:
+        for o in episodes:
+            m2, c2, e2 = o[0], o[1], o[3]
             if e2 is not None and same_effect(m, m2) and e2 <= cand \
                     and (m2 is not m or c2 < cand):
                 low = max(low, e2 + 1)
-        hits = [t for t, _, rec in rows
-                if rec["kind"] == "deviation" and low <= t
-                and matches(m, rec) and _shows_effect(m.effect, rec)]
-        if conf is not None:
-            ok = [t for t in hits if t <= conf]
-            m.confirm_delay_s = conf - min(ok) if ok else None
-        if end is not None:
-            ok = [t for t in hits if t <= end]
-            m.end_delay_s = end - max(ok) if ok else None
-        if m._low is None:
-            m._low = low
+        ep[4] = low
+        low_of.setdefault(m.id, low)
 
-    # Classify first encounters against each modifier's state as of the row.
-    states = {mid: _ModState() for mid in rep.modifiers}
-    # Published values were settled at the spawn's first derivation (no
-    # retroactive correction), so a first encounter is judged against the
-    # learner as of the record's first_seen (0: its own time).
-    rows = [(min(t, rec.get("first_seen") or t), seq, rec)
-            for t, seq, rec in rows]
+    # Each modifier's state over time.
     trans.sort(key=lambda x: (x[0], x[1]))
-    rows.sort(key=lambda x: (x[0], x[1]))
-    i = 0
-    for t, _, rec in rows:
-        while i < len(trans) and trans[i][0] < t:
-            _apply_transition(states[trans[i][2]["id"]], trans[i][2])
-            i += 1
+    hist = {mid: _History() for mid in rep.modifiers}
+    states = {mid: _ModState() for mid in rep.modifiers}
+    for t, _, r in trans:
+        _apply_transition(states[r["id"]], r)
+        hist[r["id"]].add(t, r, states[r["id"]])
+
+    by_key: dict = {}
+    for m in rep.modifiers.values():
+        by_key.setdefault(_mod_key(m.scope, m.zone), []).append(m)
+    eps_of: dict = {}
+    for ep in episodes:
+        eps_of.setdefault(ep[0].id, []).append(ep)
+    same_of = {m.id: [o for o in rep.modifiers.values()
+                      if o is not m and same_effect(m, o)]
+               for m in rep.modifiers.values()}
+
+    any_check = False
+    for rec in rows:
+        if rec["kind"] == "check":
+            any_check = True
+        if not rep.modifiers:
+            continue
+        mods = [m for k in _row_keys(rec) for m in by_key.get(k, ())]
+        if not mods:
+            continue
+        t_ev = _ev_ts(rec)
+        if rec["kind"] == "deviation":
+            for m in mods:
+                if not _shows_effect(m.effect, rec):
+                    continue
+                for ep in eps_of.get(m.id, ()):
+                    if t_ev < ep[4]:
+                        continue
+                    if ep[2] is not None and t_ev <= ep[2]:
+                        ep[5] = t_ev if ep[5] is None else min(ep[5], t_ev)
+                    if ep[3] is not None and t_ev <= ep[3]:
+                        ep[6] = t_ev if ep[6] is None else max(ep[6], t_ev)
         if not rec.get("first"):
             continue
-        for mid, m in rep.modifiers.items():
-            st = states[mid]
-            if m._low is None or t < m._low or not matches(m, rec):
+        # Published values were settled at the spawn's first derivation (no
+        # retroactive correction), so a first encounter is judged against
+        # the learner as of the record's first_seen (0: its own time).
+        t = min(t_ev, rec.get("first_seen") or t_ev)
+        for m in mods:
+            low = low_of.get(m.id)
+            if low is None or t < low:
                 continue
-            if st.status == "ended":
+            h = hist[m.id]
+            status, zone_wide, paused = h.at(t)
+            if status == "ended":
                 # Past the end: nothing applies; an effect shown is missed
                 # unless another modifier of it is active.
                 if _shows_effect(m.effect, rec) and not any(
-                        states[o.id].status in ("candidate", "confirmed")
-                        for o in rep.modifiers.values()
-                        if o is not m and same_effect(m, o)):
+                        hist[o.id].at(t)[0] in ("candidate", "confirmed")
+                        for o in same_of[m.id]):
                     m.dimensions[_effect_dim(m.effect)]["missed"] += 1
                 continue
             dim = _effect_dim(m.effect)
             c = m.dimensions[dim]
             pubv, obs, base = _values(dim, rec)
             shows = _shows_effect(m.effect, rec)
-            covered = (st.status == "confirmed" and st.zone_wide
-                       and rec.get("cell") not in st.excluded)
-            if covered and not st.paused:
+            covered = (status == "confirmed" and zone_wide
+                       and not h.excluded(rec.get("cell"), t))
+            if covered and not paused:
                 if "published" not in rec:
                     continue
                 if dim == "ivs":  # unexplained: its intent is to withhold
@@ -1374,13 +1476,41 @@ def verify(records: Iterator[dict]) -> VerifyReport:
                 elif pubv != base:
                     c["correct"] += 1
             elif shows:
-                if covered and st.paused and rec.get("published") \
+                if covered and paused and rec.get("published") \
                         and pubv == 0:
                     c["withheld"] += 1
                 else:
                     c["missed"] += 1
-    for m in rep.modifiers.values():
-        del m._low
+    if seen_check is None:
+        seen_check = any_check
+
+    for ep in episodes:
+        m, conf, end = ep[0], ep[2], ep[3]
+        if conf is not None:
+            m.confirm_delay_s = conf - ep[5] if ep[5] is not None else None
+        if end is not None:
+            m.end_delay_s = end - ep[6] if ep[6] is not None else None
+
+    if not seen_modifier:
+        rep.incomplete.append("no learner trace (modifier rows) in the log")
+    if dropped:
+        rep.incomplete.append(
+            f"learner dropped {dropped} input events (its queue was full)")
+    if ev_dropped or lines_dropped or trace_dropped:
+        rep.incomplete.append(
+            f"events log dropped: {ev_dropped} events (queue full), "
+            f"{lines_dropped} lines (file outage), {trace_dropped} learner "
+            f"trace rows (queue full)")
+    if start_params is not None:
+        # The start row records the log mode, as the Go replay reads it.
+        if start_params.get("checks") != "all":
+            rep.incomplete.append(
+                "checks=deviations: the log was written without checks=all, "
+                "so agreeing first encounters are missing")
+    elif not seen_check:
+        rep.incomplete.append(
+            "no check rows: the log was written without checks=all, so "
+            "agreeing first encounters are missing")
     return rep
 
 
@@ -1485,7 +1615,7 @@ def _verify_main(argv: list[str]) -> int:
     ap.add_argument("files", nargs="+", metavar="FILE")
     ap.add_argument("--json", action="store_true", help="JSON output")
     args = ap.parse_args(argv)
-    rep = verify(read_verify_records(args.files))
+    rep = verify_paths(args.files)
     if args.json:
         json.dump(verify_json(rep), sys.stdout, indent=2)
         print()
