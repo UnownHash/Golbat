@@ -71,12 +71,12 @@
 **Interfaces:**
 - Consumes: Task 1's `modifierEvent` fields and `encounter.IndexFor`.
 - Produces:
-  - `type modPoolKey struct { PokemonID, Form int32; Slot modSlot }`
+  - `type modPoolKey struct { PokemonID, Form int32; Slot string } (`modSlotQuick` | `modSlotCharged`)`
   - `type modPoolState struct { key modPoolKey; N, M uint8; stale bool; since, lastOut int64; outCells [modPoolOutCells]s2.CellID; nOut int; ring [modPoolRing]modPoolEntry; nRing, head int }` with `modPoolEntry struct { roll int32; idx int8 }`
   - `func (l *modifierLearner) poolFeed(ev modifierEvent, now time.Time, out []modifierTransition) []modifierTransition` — called from `feed` for every non-sighting event, before the per-dimension checks.
   - `func (l *modifierLearner) poolPrune(now time.Time)` — called from `prune`.
-  - `func (l *modifierLearner) poolStale(pokemonID, form int32, slot modSlot) bool`
-  - `func (l *modifierLearner) stalePools() []modPoolSnapshot` with `modPoolSnapshot struct { PokemonID, Form int32; Slot modSlot; N, M uint8; Since int64; InPool, OutCells int }` (for Task 3).
+  - `func (l *modifierLearner) poolStale(pokemonID, form int32, slot string) bool`
+  - `func (l *modifierLearner) stalePools() []modPoolSnapshot` with `modPoolSnapshot struct { PokemonID, Form int32; Slot string; N, M uint8; Since int64; InPool, OutCells int }` (for Task 3).
   - Trace kinds `modTracePoolStale`, `modTracePoolCleared` → rows `event: "pool_stale" | "pool_cleared"`, `type: "stale_pool"`, `id: "<since UTC date>-stale_pool-<species>-<form>-<slot>"`, `scope: {pokemon_id, form}` (no `strong`), `effect: {slot, pool_size: N, inferred_size: M}`, `observations` = ring entries, `contradictions` = ring entries N fits, `verdict.cells` = out-of-pool cells, `reason` (`reload` | `expired`) on clear.
   - Log lines (Info): `[DERIVE_MODIFIER] stale move pool <slot> <species>/<form>: pool <N>, encounters fit <M> (<in-pool> in pool, <cells> cells out of pool)` and `[DERIVE_MODIFIER] stale move pool <slot> <species>/<form> cleared reason=<reason>`.
   - A stale transition and a clear make the learner's state dirty so the runtime republishes (Task 3).
