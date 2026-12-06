@@ -25,10 +25,14 @@ const (
 	modTraceReadmitted
 	modTraceOverflow
 	modTraceInterval
+	// modTracePoolStale and modTracePoolCleared are a stale move pool's
+	// (derive_modifiers_pool.go): Pool is set, Mod nil.
+	modTracePoolStale
+	modTracePoolCleared
 )
 
 var modTraceNames = [...]string{"candidate", "confirmed", "ended", "zone_wide_on", "zone_wide_off",
-	"paused", "unpaused", "excluded", "readmitted", "overflow", "interval"}
+	"paused", "unpaused", "excluded", "readmitted", "overflow", "interval", "pool_stale", "pool_cleared"}
 
 // String is the trace row's event value.
 func (k modTraceKind) String() string {
@@ -58,8 +62,9 @@ func snapOf(m *derivationModifier) modSnap {
 
 // modTrace is one learner decision. Mod is the learner's own modifier (its
 // identity fields never change); Snap is its state at the decision. Lost is
-// the end reason of an ended, or why a zone_wide_off lost coverage. Verdict
-// is set for zone_wide_on and zone_wide_off.
+// the end reason of an ended, or why a zone_wide_off lost coverage (a
+// cleared pool's reason). Verdict is set for zone_wide_on and zone_wide_off.
+// Pool is a copy of the stale pool track of a pool row, which has no Mod.
 type modTrace struct {
 	Kind    modTraceKind
 	Mod     *derivationModifier
@@ -68,6 +73,7 @@ type modTrace struct {
 	Verdict modVerdict
 	Lost    string
 	Snap    modSnap
+	Pool    *modPoolState
 }
 
 // emit appends a trace row; callers test l.tracing first.
@@ -162,7 +168,8 @@ type deriveEventsModifierRow struct {
 type deriveEventsModScope struct {
 	PokemonID int32 `json:"pokemon_id"`
 	Form      int32 `json:"form"`
-	Strong    bool  `json:"strong"`
+	// Strong is always set on a modifier's row; a stale pool's scope has none.
+	Strong    *bool `json:"strong,omitempty"`
 	AllStrong bool  `json:"all_strong,omitempty"`
 }
 
@@ -191,7 +198,11 @@ type deriveEventsModParams struct {
 // newModifierRow builds the row for tr under event name event. The learner's
 // goroutine builds it (Mod is the learner's), then hands it to the writer.
 func newModifierRow(event string, tr modTrace) *deriveEventsModifierRow {
+	if tr.Pool != nil {
+		return newPoolRow(event, tr)
+	}
 	m := tr.Mod
+	strong := m.Scope.Strong
 	// The effect shows the interval as of the decision.
 	c := *m
 	c.Interval = tr.Snap.Interval
@@ -199,7 +210,7 @@ func newModifierRow(event string, tr modTrace) *deriveEventsModifierRow {
 		Kind: "modifier", Ts: tr.Unix, Event: event,
 		ID: apiModifierID(m), Type: m.Type.String(), Effect: apiModifierEffect(&c), Zone: m.Zone,
 		Scope: &deriveEventsModScope{PokemonID: m.Scope.PokemonID, Form: m.Scope.Form,
-			Strong: m.Scope.Strong, AllStrong: m.Scope.AllStrong},
+			Strong: &strong, AllStrong: m.Scope.AllStrong},
 		Status: tr.Snap.Status.String(), ZoneWide: tr.Snap.ZoneWide, Paused: tr.Snap.Paused,
 		Reason:       tr.Lost,
 		Observations: tr.Snap.Observations, Contradictions: tr.Snap.Contradictions,

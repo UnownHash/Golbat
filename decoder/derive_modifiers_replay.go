@@ -449,6 +449,7 @@ func (r *modReplay) sweepTo(unix int64) {
 }
 
 func (r *modReplay) drain(_ []modifierTransition) {
+	r.l.takePoolNotices() // logged by the live runtime only
 	for _, tr := range r.l.takeTrace() {
 		row := newModifierRow(tr.Kind.String(), tr)
 		row.EventTs = row.Ts

@@ -71,6 +71,7 @@ decoder/
   derive_modifiers_record.go — The learner's zone record (last 16 checks per scope, zone, dimension) and zone-wide judgement
   derive_modifiers_cover.go — The learner's excluded cells (cap scaled by zone), pause on non-matches, venue cells
   derive_modifiers_size.go — Size-cutoff modifiers in the learner (one per moved cut)
+  derive_modifiers_pool.go — The learner's stale move pool detector: per species/form/slot, out-of-pool cells + in-pool (roll, index) ring infer a grown pool size
   derive_modifiers_apply.go — Immutable active-modifier index; applies confirmed modifiers to derived values
   derive_modifiers_runtime.go — Opt-in learner worker (`derivation_modifiers` config): channel, zone lookup, transition logging, index publish
   derive_modifiers_trace.go — The learner's trace (`modTrace`) and its rows in the derivation events log

@@ -1,0 +1,471 @@
+package decoder
+
+import (
+	"math/rand/v2"
+	"testing"
+	"time"
+
+	"github.com/golang/geo/s2"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
+
+	"golbat/derive/encounter"
+)
+
+// poolGen makes encounter checks of one species and form (modCheck's,
+// strong unless weak) on one slot from real encounter draws, for a game
+// whose pool has g moves while Golbat's has n. Golbat's pool is moves
+// 101..100+n; the game's is the same with 901.. appended. With pinEvery,
+// every pinEvery-th encounter shows move pin on the slot instead, at
+// pinIdx in Golbat's pool (modIdxOut when not in it): an event pin replaces
+// the slot after the normal draw.
+type poolGen struct {
+	rng      *rand.Rand
+	n, g     int32
+	slot     string
+	weak     bool
+	pinEvery int
+	pin      int32
+	pinIdx   int8
+	count    int
+}
+
+func newPoolGen(seed uint64, slot string, n, g int32) *poolGen {
+	return &poolGen{rng: rand.New(rand.NewPCG(seed, 7)), n: n, g: g, slot: slot}
+}
+
+// next is the next encounter, at ts in cell. outOfPool reports whether the
+// observed move is not in Golbat's pool.
+func (p *poolGen) next(ts time.Time, cell s2.CellID) (ev modifierEvent, outOfPool bool) {
+	p.count++
+	ev = modCheck(ts, cell)
+	ev.Strong = !p.weak
+	draw := encounter.Derive(p.rng.Uint64(), false, ev.Strong, ev.Form)
+	md := draw.MoveDraw(p.n, p.n)
+	roll := md.QuickRoll
+	if p.slot == modSlotCharged {
+		roll = md.ChargedRoll
+	}
+	derived := 101 + encounter.IndexFor(roll, p.n)
+	gi := encounter.IndexFor(roll, p.g)
+	obs, idx := 101+gi, int8(gi)
+	if gi >= p.n {
+		obs, idx = 901+gi-p.n, modIdxOut
+	}
+	if p.pinEvery > 0 && p.count%p.pinEvery == 0 {
+		obs, idx = p.pin, p.pinIdx
+	}
+	agree := dimDisagree
+	if obs == derived {
+		agree = dimAgree
+	}
+	if p.slot == modSlotQuick {
+		ev.QuickRoll, ev.QuickPool, ev.ObsQuickIdx, ev.ObsQuick, ev.Agree.Quick = roll, uint8(p.n), idx, obs, agree
+	} else {
+		ev.ChargedRoll, ev.ChargedPool, ev.ObsChargedIdx, ev.ObsCharged, ev.Agree.Charged = roll, uint8(p.n), idx, obs, agree
+	}
+	return ev, idx == modIdxOut
+}
+
+// poolRun feeds count encounters from p, 5 s apart from start, round-robin
+// over cells, and returns the trace kinds and transitions.
+func poolRun(l *modifierLearner, p *poolGen, start time.Time, count int, cells []s2.CellID) (time.Time, []modifierTransition) {
+	var trs []modifierTransition
+	ts := start
+	for i := range count {
+		ts = start.Add(time.Duration(i) * 5 * time.Second)
+		ev, _ := p.next(ts, cells[i%len(cells)])
+		trs = append(trs, l.feed(ev, modZone)...)
+	}
+	return ts, trs
+}
+
+func poolTraces(trs []modTrace, kind modTraceKind) []modTrace {
+	var out []modTrace
+	for _, tr := range trs {
+		if tr.Kind == kind {
+			out = append(out, tr)
+		}
+	}
+	return out
+}
+
+// strongPin is the strong scope's charged-494 pin (confirmPin's).
+func strongPin(t *testing.T, l *modifierLearner) *derivationModifier {
+	t.Helper()
+	for _, m := range l.active() {
+		if m.Type == modMovePin && m.Effect.Move == 494 && m.Scope.Strong {
+			return m
+		}
+	}
+	t.Fatal("strong pin not active")
+	return nil
+}
+
+func newTracingLearner() *modifierLearner {
+	l := newModifierLearner(defaultModifierParams())
+	l.tracing = true
+	return l
+}
+
+// staleRow checks the one pool_stale row and returns it.
+func staleRow(t *testing.T, l *modifierLearner, slot string, n, m int) *deriveEventsModifierRow {
+	t.Helper()
+	stale := poolTraces(l.takeTrace(), modTracePoolStale)
+	if len(stale) != 1 {
+		t.Fatalf("pool_stale rows = %d, want 1", len(stale))
+	}
+	row := newModifierRow(stale[0].Kind.String(), stale[0])
+	if row.Event != "pool_stale" || row.Type != "stale_pool" || row.Effect["slot"] != slot ||
+		row.Effect["pool_size"] != n || row.Effect["inferred_size"] != m {
+		t.Fatalf("row %+v effect %v, want pool_stale %s %d→%d", row, row.Effect, slot, n, m)
+	}
+	return row
+}
+
+func TestPoolStaleDetected(t *testing.T) {
+	l := newTracingLearner()
+	p := newPoolGen(1, modSlotCharged, 3, 4)
+	poolRun(l, p, modT0, 40, modWideCells(4))
+	row := staleRow(t, l, modSlotCharged, 3, 4)
+	if row.Scope == nil || row.Scope.PokemonID != 959 || row.Scope.Form != 3272 || row.Scope.Strong != nil {
+		t.Fatalf("scope %+v, want 959/3272 without strong", row.Scope)
+	}
+	if row.ID != modT0.Format("2006-01-02")+"-stale_pool-959-3272-charged" {
+		t.Fatalf("id %q", row.ID)
+	}
+	if row.Verdict == nil || row.Verdict.Cells < modPoolOutCells || row.Observations < modPoolMinRing ||
+		row.Contradictions*2 > row.Observations {
+		t.Fatalf("evidence %+v obs %d contra %d", row.Verdict, row.Observations, row.Contradictions)
+	}
+	if !l.poolStale(959, 3272, modSlotCharged) || l.poolStale(959, 3272, modSlotQuick) {
+		t.Fatal("poolStale: want charged only")
+	}
+	snaps := l.stalePools()
+	if len(snaps) != 1 || snaps[0].N != 3 || snaps[0].M != 4 || snaps[0].Slot != modSlotCharged ||
+		snaps[0].OutCells < modPoolOutCells || snaps[0].InPool < modPoolMinRing {
+		t.Fatalf("stalePools %+v", snaps)
+	}
+	if d := l.takeDirty(); !d.pools {
+		t.Fatalf("dirty %+v, want pools", d)
+	}
+	ns := l.takePoolNotices()
+	if len(ns) != 1 || !ns[0].Stale || ns[0].Key != (modPoolKey{959, 3272, modSlotCharged}) {
+		t.Fatalf("notices %+v", ns)
+	}
+	if got, want := formatPoolNotice(ns[0]),
+		"[DERIVE_MODIFIER] stale move pool charged 959/3272: pool 3, encounters fit 4 ("; len(got) < len(want) || got[:len(want)] != want {
+		t.Fatalf("log line %q", got)
+	}
+}
+
+func TestPoolStalePowerOfTwo(t *testing.T) {
+	for _, c := range []struct{ n, g int32 }{{4, 5}, {3, 4}, {2, 3}, {7, 8}} {
+		l := newTracingLearner()
+		p := newPoolGen(uint64(c.n), modSlotQuick, c.n, c.g)
+		poolRun(l, p, modT0, 80, modWideCells(5))
+		staleRow(t, l, modSlotQuick, int(c.n), int(c.g))
+	}
+}
+
+// An event pin of a move outside the pool: every encounter that kept its
+// rolled move lands where size N puts it.
+func TestPoolPinNotStale(t *testing.T) {
+	l := newTracingLearner()
+	p := newPoolGen(3, modSlotCharged, 3, 3)
+	p.pinEvery, p.pin, p.pinIdx = 3, 999, modIdxOut
+	poolRun(l, p, modT0, 200, modWideCells(10))
+	if l.poolStale(959, 3272, modSlotCharged) || len(poolTraces(l.takeTrace(), modTracePoolStale)) != 0 {
+		t.Fatal("an out-of-pool pin flagged the slot")
+	}
+}
+
+// An event pin of an in-pool move lands at its index whatever the roll: it
+// fits neither N nor any M, and N still fits most of the rest.
+func TestPoolInPoolPinNotStale(t *testing.T) {
+	l := newTracingLearner()
+	// Some out-of-pool noise in three cells opens the evidence track.
+	noise := modWideCells(3)
+	for i, c := range noise {
+		ev := modCheck(modT0.Add(time.Duration(i)*time.Second), c, withCharged(999))
+		ev.ChargedPool, ev.ObsChargedIdx, ev.ChargedRoll = 3, modIdxOut, 12345
+		l.feed(ev, modZone)
+	}
+	p := newPoolGen(4, modSlotCharged, 3, 3)
+	p.pinEvery, p.pin, p.pinIdx = 3, 101, 0
+	poolRun(l, p, modT0.Add(time.Minute), 200, modWideCells(10))
+	if l.poolStale(959, 3272, modSlotCharged) || len(poolTraces(l.takeTrace(), modTracePoolStale)) != 0 {
+		t.Fatal("an in-pool pin flagged the slot")
+	}
+}
+
+// A confirmed pin explains its own encounters: they are left out, so the
+// slot still flags. The pool's encounters are not strong, so they do not
+// disturb the strong scope's pin.
+func TestPoolStaleWithConfirmedPin(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		idx  int8
+	}{{"out of pool", modIdxOut}, {"in pool", 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			l := newTracingLearner()
+			confirmPin(t, l, modZone, modT0, modWideCells(10)...)
+			p := newPoolGen(5, modSlotCharged, 3, 4)
+			p.weak, p.pinEvery, p.pin, p.pinIdx = true, 3, 494, c.idx
+			poolRun(l, p, modT0.Add(time.Second), 60, modWideCells(5))
+			if !l.poolStale(959, 3272, modSlotCharged) {
+				t.Fatal("not stale")
+			}
+			staleRow(t, l, modSlotCharged, 3, 4)
+			if m := strongPin(t, l); m.Status != modConfirmed {
+				t.Fatalf("pin %v", m.Status)
+			}
+		})
+	}
+}
+
+// In-pool encounters from before the first out-of-pool move are never
+// evidence: a long history at size N cannot outvote the new size.
+func TestPoolHistoryCannotOutvote(t *testing.T) {
+	l := newTracingLearner()
+	cells := modWideCells(5)
+	old := newPoolGen(6, modSlotQuick, 3, 3)
+	end, _ := poolRun(l, old, modT0, 100, cells)
+	if l.poolStale(959, 3272, modSlotQuick) {
+		t.Fatal("stale before any out-of-pool move")
+	}
+	p := newPoolGen(7, modSlotQuick, 3, 4)
+	opened, inPool := false, 0
+	for i := range 200 {
+		ev, out := p.next(end.Add(time.Duration(i+1)*5*time.Second), cells[i%len(cells)])
+		l.feed(ev, modZone)
+		switch {
+		case out:
+			opened = true
+		case opened:
+			inPool++
+		}
+		if l.poolStale(959, 3272, modSlotQuick) {
+			break
+		}
+	}
+	if !l.poolStale(959, 3272, modSlotQuick) {
+		t.Fatal("never stale")
+	}
+	if inPool < modPoolMinRing || inPool > 3*modPoolRing {
+		t.Fatalf("stale after %d in-pool encounters since the first out-of-pool move", inPool)
+	}
+	staleRow(t, l, modSlotQuick, 3, 4)
+}
+
+func TestPoolFewCellsNotStale(t *testing.T) {
+	l := newTracingLearner()
+	p := newPoolGen(8, modSlotCharged, 3, 4)
+	wide, few := modWideCells(10), modWideCells(2)
+	for i := range 200 {
+		ts := modT0.Add(time.Duration(i) * 5 * time.Second)
+		ev, out := p.next(ts, wide[i%len(wide)])
+		if out {
+			ev.Cell = few[i%2]
+		}
+		l.feed(ev, modZone)
+	}
+	if l.poolStale(959, 3272, modSlotCharged) {
+		t.Fatal("stale with out-of-pool moves in two cells")
+	}
+}
+
+// staleQuick returns a learner whose quick pool of 959/3272 (3 moves, the
+// game's 4) is stale, and the last event's time.
+func staleQuick(t *testing.T) (*modifierLearner, time.Time) {
+	t.Helper()
+	l := newTracingLearner()
+	end, _ := poolRun(l, newPoolGen(9, modSlotQuick, 3, 4), modT0, 60, modWideCells(5))
+	if !l.poolStale(959, 3272, modSlotQuick) {
+		t.Fatal("not stale")
+	}
+	l.takeTrace()
+	l.takeDirty()
+	l.takePoolNotices()
+	return l, end
+}
+
+func clearedRow(t *testing.T, l *modifierLearner, reason string) {
+	t.Helper()
+	cl := poolTraces(l.takeTrace(), modTracePoolCleared)
+	if len(cl) != 1 {
+		t.Fatalf("pool_cleared rows = %d, want 1", len(cl))
+	}
+	row := newModifierRow(cl[0].Kind.String(), cl[0])
+	if row.Event != "pool_cleared" || row.Reason != reason || row.Type != "stale_pool" {
+		t.Fatalf("row %+v", row)
+	}
+	if l.poolStale(959, 3272, modSlotQuick) || len(l.stalePools()) != 0 {
+		t.Fatal("still stale")
+	}
+	if d := l.takeDirty(); !d.pools {
+		t.Fatalf("dirty %+v, want pools", d)
+	}
+	ns := l.takePoolNotices()
+	if len(ns) != 1 || ns[0].Stale ||
+		formatPoolNotice(ns[0]) != "[DERIVE_MODIFIER] stale move pool quick 959/3272 cleared reason="+reason {
+		t.Fatalf("notices %+v", ns)
+	}
+}
+
+func TestPoolClearOnReload(t *testing.T) {
+	l, end := staleQuick(t)
+	ev := modCheck(end.Add(5*time.Second), cellA)
+	ev.QuickPool, ev.ObsQuickIdx, ev.QuickRoll = 4, 0, 1
+	l.feed(ev, modZone)
+	clearedRow(t, l, "reload")
+}
+
+func TestPoolClearExpired(t *testing.T) {
+	l, end := staleQuick(t)
+	var lastOut int64
+	for _, st := range l.pools {
+		lastOut = st.lastOut
+	}
+	if lastOut == 0 || lastOut > end.Unix() {
+		t.Fatalf("lastOut %d", lastOut)
+	}
+	l.sweep(time.Unix(lastOut, 0).Add(modPoolExpiry - time.Minute))
+	if !l.poolStale(959, 3272, modSlotQuick) {
+		t.Fatal("cleared early")
+	}
+	l.sweep(time.Unix(lastOut, 0).Add(modPoolExpiry + time.Minute))
+	clearedRow(t, l, "expired")
+}
+
+// A track that never went stale is dropped after 2 × Unseen with no
+// out-of-pool move.
+func TestPoolUnflaggedTrackDropped(t *testing.T) {
+	l := newTracingLearner()
+	ev := modCheck(modT0, cellA, withCharged(999))
+	ev.ChargedPool, ev.ObsChargedIdx = 3, modIdxOut
+	l.feed(ev, modZone)
+	if len(l.pools) != 1 {
+		t.Fatalf("tracks %d, want 1", len(l.pools))
+	}
+	l.sweep(modT0.Add(2*l.p.Unseen + time.Minute))
+	if len(l.pools) != 0 {
+		t.Fatalf("tracks %d, want 0", len(l.pools))
+	}
+}
+
+// Once stale, the slot opens no move-pin candidate and its open candidates
+// end (stale_pool); a confirmed pin of the slot stays.
+func TestPoolSuppressesPinCandidates(t *testing.T) {
+	l := newTracingLearner()
+	confirmPin(t, l, modZone, modT0, modWideCells(10)...)
+	p := newPoolGen(10, modSlotCharged, 3, 4)
+	p.weak = true
+	cells := modWideCells(5)
+	var trs []modifierTransition
+	i := 0
+	for ; i < 400 && !l.poolStale(959, 3272, modSlotCharged); i++ {
+		ev, _ := p.next(modT0.Add(time.Duration(i+1)*5*time.Second), cells[i%len(cells)])
+		trs = l.feed(ev, modZone)
+	}
+	if !l.poolStale(959, 3272, modSlotCharged) {
+		t.Fatal("never stale")
+	}
+	ended := 0
+	for _, tr := range trs {
+		if tr.State == modEnded {
+			if tr.Mod.EndReason != "stale_pool" || tr.Mod.Status != modEnded || tr.Mod.Type != modMovePin {
+				t.Fatalf("ended %+v", tr.Mod)
+			}
+			ended++
+		}
+	}
+	if ended == 0 {
+		t.Fatal("no candidate ended with the stale pool")
+	}
+	for _, m := range l.active() {
+		if m.Type == modMovePin && m.Effect.Slot == modSlotCharged && m.Status == modCandidate {
+			t.Fatalf("candidate %s survived", apiModifierID(m))
+		}
+	}
+	if m := strongPin(t, l); m.Status != modConfirmed {
+		t.Fatalf("confirmed pin %v", m.Status)
+	}
+	for j := range 200 {
+		ev, _ := p.next(modT0.Add(time.Duration(i+j+1)*5*time.Second), cells[j%len(cells)])
+		for _, tr := range l.feed(ev, modZone) {
+			if tr.State == modCandidate && tr.Mod.Type == modMovePin && tr.Mod.Effect.Slot == modSlotCharged {
+				t.Fatalf("candidate %s opened on a stale slot", apiModifierID(tr.Mod))
+			}
+		}
+	}
+}
+
+func TestPoolStaleLookupNoAllocs(t *testing.T) {
+	l, _ := staleQuick(t)
+	if n := testing.AllocsPerRun(100, func() {
+		if !l.poolStale(959, 3272, modSlotQuick) || l.poolStale(959, 3272, modSlotCharged) {
+			t.Fatal("lookup")
+		}
+	}); n != 0 {
+		t.Fatalf("allocs %v", n)
+	}
+}
+
+// A ring that Golbat's size explains for more than half its entries is not
+// stale, even when a larger size explains every entry too.
+func TestPoolNFitsHalfNotStale(t *testing.T) {
+	st := &modPoolState{N: 1, nOut: modPoolOutCells}
+	for i := range modPoolRing {
+		st.push(int32(i)*1000, 0) // rolls < 2^30: index 0 at sizes 1 and 2
+	}
+	if st.fits(2) != modPoolRing {
+		t.Fatal("setup: size 2 should explain every entry")
+	}
+	if m := st.inferred(); m != 0 {
+		t.Fatalf("inferred %d, want none", m)
+	}
+}
+
+// The runtime logs a stale pool and its clear at Info, and republishes at
+// once for either, even without a transition.
+func TestPoolRuntimeLogsAndRepublishes(t *testing.T) {
+	r := newModifierRuntime(defaultModifierParams(), 64)
+	tick := modT0
+	r.clock = func() time.Time { tick = tick.Add(time.Nanosecond); return tick }
+	withModifierRuntime(t, r)
+	hook := logtest.NewGlobal()
+	t.Cleanup(hook.Reset)
+	p := newPoolGen(9, modSlotQuick, 3, 4)
+	cells := modWideCells(5)
+	var end time.Time
+	for i := 0; i < 400 && !r.learner.poolStale(959, 3272, modSlotQuick); i++ {
+		end = modT0.Add(time.Duration(i) * 5 * time.Second)
+		ev, _ := p.next(end, cells[i%len(cells)])
+		r.handle(ev)
+	}
+	if !r.learner.poolStale(959, 3272, modSlotQuick) {
+		t.Fatal("never stale")
+	}
+	logged := func(prefix string) bool {
+		for _, e := range hook.AllEntries() {
+			if e.Level == log.InfoLevel && len(e.Message) >= len(prefix) && e.Message[:len(prefix)] == prefix {
+				return true
+			}
+		}
+		return false
+	}
+	if !logged("[DERIVE_MODIFIER] stale move pool quick 959/3272: pool 3, encounters fit 4 (") {
+		t.Fatal("no stale log line")
+	}
+	before := r.lastPublish
+	ev := modCheck(end.Add(5*time.Second), cellA)
+	ev.QuickPool, ev.ObsQuickIdx = 4, 0
+	r.handle(ev)
+	if !logged("[DERIVE_MODIFIER] stale move pool quick 959/3272 cleared reason=reload") {
+		t.Fatal("no clear log line")
+	}
+	if !r.lastPublish.After(before) {
+		t.Fatal("the clear did not republish")
+	}
+}

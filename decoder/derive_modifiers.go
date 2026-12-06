@@ -396,6 +396,12 @@ type modifierLearner struct {
 	tracing bool
 	trace   []modTrace
 	now     int64
+	// pools are the stale move pool detector's tracks
+	// (derive_modifiers_pool.go), nStale the stale ones; poolNotices the
+	// pools flagged or cleared since the last takePoolNotices.
+	pools       map[modPoolKey]*modPoolState
+	nStale      int
+	poolNotices []modPoolNotice
 }
 
 // modChange is what a non-transition change does to a modifier's index
@@ -417,9 +423,10 @@ const (
 
 // modDirty is what changed without a transition since the last takeDirty:
 // changed for any change; growth and shrink when a confirmed modifier's
-// lookup coverage grew or shrank.
+// lookup coverage grew or shrank; pools when a move pool turned stale or
+// cleared (published at once, like a shrink).
 type modDirty struct {
-	changed, growth, shrink bool
+	changed, growth, shrink, pools bool
 }
 
 func newModifierLearner(p modifierParams) *modifierLearner {
@@ -453,6 +460,7 @@ func (l *modifierLearner) feed(ev modifierEvent, zone string) []modifierTransiti
 		}
 		return out
 	}
+	out = l.poolFeed(ev, now, out)
 	ivs := ev.Agree.IVs
 	if ivs != dimAgree && ivs != dimDisagree {
 		return out
@@ -562,7 +570,15 @@ func (l *modifierLearner) check(st *modScopeState, sk modScopeKey, d modDim, agr
 		st.record(d).push(ev.Cell, id, agree, ev.Unix)
 	}
 	var own *modTrack
-	if !agree {
+	switch {
+	case agree:
+	case pin && l.poolStale(sk.Scope.PokemonID, sk.Scope.Form, modDimSlot(d)):
+		// A stale pool's slot opens no pin candidate; a confirmed pin's
+		// evidence goes on.
+		if t := l.tracks[modTrackKeyOf(sk, d, id)]; t != nil && t.mod != nil && t.mod.Status == modConfirmed {
+			own = t
+		}
+	default:
 		own = l.track(st, sk, d, id)
 	}
 	for _, t := range st.tracks {
@@ -589,6 +605,14 @@ func (l *modifierLearner) check(st *modScopeState, sk modScopeKey, d modDim, agr
 		out = l.match(own, st.rec[d], ev, now, out)
 	}
 	return l.judge(st, d, now, out)
+}
+
+// modDimSlot is move dimension d's slot.
+func modDimSlot(d modDim) string {
+	if d == modDimQuick {
+		return modSlotQuick
+	}
+	return modSlotCharged
 }
 
 // track returns the track of effect id on dimension d, creating it.
@@ -792,6 +816,7 @@ func (l *modifierLearner) endUnseen(now time.Time, out []modifierTransition) []m
 func (l *modifierLearner) prune(now time.Time, out []modifierTransition) []modifierTransition {
 	unix := now.Unix()
 	l.nextPrune = unix + modPruneInterval
+	l.poolPrune(now)
 	stale := unix - int64(l.p.Unseen/time.Second)
 	for i := len(l.activeTracks) - 1; i >= 0; i-- {
 		t := l.activeTracks[i]

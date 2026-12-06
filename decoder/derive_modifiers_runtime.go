@@ -27,7 +27,9 @@ import (
 // (zone-wide lost, a cell excluded, paused, a size interval moved) at once,
 // and after growth (zone-wide gained, a cell readmitted, a pause lifted) or
 // an evidence-only change at most once per deriveModifiersEvidenceInterval. A publish re-clones only the modifiers
-// changed since the last one. State is in memory only.
+// changed since the last one. A move pool turning stale or clearing
+// (derive_modifiers_pool.go) is logged at Info and republishes at once.
+// State is in memory only.
 
 // deriveModifiersQueueSize is the learner's channel capacity: 16384
 // pointer-free events, ~1 MB, never scanned by the GC.
@@ -418,6 +420,9 @@ func (r *modifierRuntime) zone(cell s2.CellID) string {
 // unpublished), once deriveModifiersEvidenceInterval has passed since the
 // last publish. With nothing changed it returns without reading the clock.
 func (r *modifierRuntime) publish(trs []modifierTransition) {
+	for _, n := range r.learner.takePoolNotices() {
+		log.Info(formatPoolNotice(n))
+	}
 	for _, tr := range trs {
 		if modifierTransitionQuiet(tr) {
 			if log.IsLevelEnabled(log.DebugLevel) {
@@ -428,7 +433,7 @@ func (r *modifierRuntime) publish(trs []modifierTransition) {
 		log.Info(formatModifierTransition(tr))
 	}
 	d := r.learner.takeDirty()
-	if len(trs) == 0 && !d.shrink {
+	if len(trs) == 0 && !d.shrink && !d.pools {
 		r.evidencePending = r.evidencePending || d.changed
 		if !r.evidencePending || r.clock().Sub(r.lastPublish) < deriveModifiersEvidenceInterval {
 			return
