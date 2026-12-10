@@ -148,7 +148,7 @@ func TestGymToProto(t *testing.T) {
 		RaidPokemonMove1: ptr(int64(10)), RaidPokemonMove2: ptr(int64(20)), RaidPokemonForm: ptr(int64(1)), RaidPokemonAlignment: ptr(int64(0)), RaidPokemonCp: ptr(int64(45000)), RaidIsExclusive: ptr(int64(0)),
 		CellId: ptr(int64(99)), Deleted: false, TotalCp: ptr(int64(9000)), FirstSeenTimestamp: 6, RaidPokemonGender: ptr(int64(1)), SponsorId: ptr(int64(7)), PartnerId: ptr("p"),
 		RaidPokemonCostume: ptr(int64(0)), RaidPokemonEvolution: ptr(int64(1)), ArScanEligible: ptr(int64(1)), PowerUpLevel: ptr(int64(2)), PowerUpPoints: ptr(int64(50)), PowerUpEndTimestamp: ptr(int64(8)),
-		Description: ptr("desc"), Defenders: ApiGymDefendersRaw(`[{"pokemon_id":25}]`), Rsvps: rawMsg(`{"going":1}`), Images: rawMsg(`[{"image_id":"i1"}]`),
+		Description: ptr("desc"), Defenders: ApiGymDefendersRaw(`[{"pokemon_id":25}]`), Rsvps: rawMsg(`{"going":1}`), Images: ApiFortImagesRaw(`[{"image_id":"i1"}]`),
 	}
 	got := gymToProto(&g)
 	if got.Id != g.Id || got.Lat != 40 || got.Lon != -70 || got.GetName() != "Gym" || got.GetUrl() != "https://img/gym.png" {
@@ -197,7 +197,7 @@ func TestPokestopToProto(t *testing.T) {
 		AlternativeQuestType: ptr(int64(7)), AlternativeQuestTimestamp: ptr(int64(11)), AlternativeQuestTarget: ptr(int64(5)), AlternativeQuestRewardType: ptr(int64(2)), AlternativeQuestItemId: ptr(int64(1)), AlternativeQuestRewardAmount: ptr(int64(3)),
 		AlternativeQuestPokemonId: ptr(int64(1)), AlternativeQuestPokemonFormId: ptr(int64(2)),
 		AlternativeQuestConditions: rawMsg(`[{"type":2}]`), AlternativeQuestRewards: rawMsg(`[{"type":2}]`), AlternativeQuestTemplate: ptr("alt"), AlternativeQuestTitle: ptr("Alt"), AlternativeQuestExpiry: ptr(int64(12)),
-		Description: ptr("d"), ShowcaseFocus: rawMsg(`{"buddy":3}`), ShowcasePokemon: ptr(int64(1)), ShowcasePokemonForm: ptr(int64(2)), ShowcasePokemonType: ptr(int64(3)), ShowcaseRankingStandard: ptr(int64(4)), ShowcaseExpiry: ptr(int64(13)), ShowcaseRankings: rawMsg(`[]`), Images: rawMsg(`[{"image_id":"i2"}]`),
+		Description: ptr("d"), ShowcaseFocus: rawMsg(`{"buddy":3}`), ShowcasePokemon: ptr(int64(1)), ShowcasePokemonForm: ptr(int64(2)), ShowcasePokemonType: ptr(int64(3)), ShowcaseRankingStandard: ptr(int64(4)), ShowcaseExpiry: ptr(int64(13)), ShowcaseRankings: rawMsg(`[]`), Images: ApiFortImagesRaw(`[{"image_id":"i2"}]`),
 		Invasions: []ApiPokestopIncident{{
 			Id: "-5", PokestopId: "fedcba9876543210fedcba9876543210.16", DisplayType: 1, Style: 2, Character: 41, StartTime: 14, ExpirationTime: 15, Confirmed: true, Updated: 16,
 			Slot1PokemonId: ptr(int64(1)), Slot1Form: ptr(int64(0)), Slot2PokemonId: ptr(int64(2)),

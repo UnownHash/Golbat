@@ -16,6 +16,7 @@ var rawJsonFieldTypes = map[reflect.Type]bool{
 	reflect.TypeOf((*json.RawMessage)(nil)):       true,
 	reflect.TypeOf(ApiGymGuardingPokemonRaw(nil)): true,
 	reflect.TypeOf(ApiGymDefendersRaw(nil)):       true,
+	reflect.TypeOf(ApiFortImagesRaw(nil)):         true,
 }
 
 // expectedProtoFieldNames derives, for every exported field of an API struct,

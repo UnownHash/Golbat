@@ -234,6 +234,7 @@ type SharedFortFields struct {
 	Name                null.String
 	Url                 null.String
 	Description         null.String
+	Images              null.String // the gallery belongs to the POI, not the fort type
 	PartnerId           null.String
 	ArScanEligible      null.Int64
 	PowerUpLevel        null.Int64
@@ -248,6 +249,7 @@ func (gym *Gym) GetSharedFields() SharedFortFields {
 		Name:                gym.Name,
 		Url:                 gym.Url,
 		Description:         gym.Description,
+		Images:              gym.Images,
 		PartnerId:           gym.PartnerId,
 		ArScanEligible:      gym.ArScanEligible,
 		PowerUpLevel:        gym.PowerUpLevel,
@@ -263,6 +265,7 @@ func (stop *Pokestop) GetSharedFields() SharedFortFields {
 		Name:                stop.Name,
 		Url:                 stop.Url,
 		Description:         stop.Description,
+		Images:              stop.Images,
 		PartnerId:           stop.PartnerId,
 		ArScanEligible:      stop.ArScanEligible,
 		PowerUpLevel:        stop.PowerUpLevel,
@@ -282,6 +285,9 @@ func (gym *Gym) ApplySharedFields(fields SharedFortFields) {
 	}
 	if fields.Description.Valid && !gym.Description.Valid {
 		gym.SetDescription(fields.Description)
+	}
+	if fields.Images.Valid && !gym.Images.Valid {
+		gym.SetImages(fields.Images)
 	}
 	if fields.PartnerId.Valid && !gym.PartnerId.Valid {
 		gym.SetPartnerId(fields.PartnerId)
@@ -311,6 +317,9 @@ func (stop *Pokestop) ApplySharedFields(fields SharedFortFields) {
 	}
 	if fields.Description.Valid && !stop.Description.Valid {
 		stop.SetDescription(fields.Description)
+	}
+	if fields.Images.Valid && !stop.Images.Valid {
+		stop.SetImages(fields.Images)
 	}
 	if fields.PartnerId.Valid && !stop.PartnerId.Valid {
 		stop.SetPartnerId(fields.PartnerId)

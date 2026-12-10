@@ -1738,13 +1738,14 @@ lineup is known.
 
 `guarding_pokemon_display`, `defenders`, `rsvps` and `images` are the stored
 JSON emitted as native JSON, not strings; `null` when unset or not valid JSON.
-The OpenAPI document describes the `guarding_pokemon_display` and `defenders`
-shapes.
+The OpenAPI document describes the `guarding_pokemon_display`, `defenders` and
+`images` shapes.
 
 `images` is the fort's player-submitted photo gallery with the votes on each
 image, ordered by creation time; `has_player_voted` is left out because it
 describes the scanning account. It is `null` until a gallery has been received
-for the gym, and when the gallery is empty.
+for the gym, and when the gallery is empty. A gallery stays with the fort when a
+pokestop becomes a gym, or the other way round.
 
 ### ApiStationResult
 
