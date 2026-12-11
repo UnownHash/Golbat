@@ -16,42 +16,70 @@ const (
 	miniorMeteor = uint16(pogo.PokemonDisplayProto_MINIOR_METEOR)
 	miniorGreen  = uint16(pogo.PokemonDisplayProto_MINIOR_GREEN)
 	miniorYellow = uint16(pogo.PokemonDisplayProto_MINIOR_YELLOW)
+	miniorRed    = uint16(pogo.PokemonDisplayProto_MINIOR_RED)
+	miniorBlue   = uint16(pogo.PokemonDisplayProto_MINIOR_BLUE)
 )
 
 func meteorDisplay() *pogo.PokemonDisplayProto {
 	return &pogo.PokemonDisplayProto{Form: pogo.PokemonDisplayProto_MINIOR_METEOR, Gender: 3, WeatherBoostedCondition: 1}
 }
 
-// wantCore is the colour miniorCores gives id.
-func wantCore(id uint64) uint16 {
-	if encounter.MiniorCoreRoll(id) < 0.05 {
+// wantCore is the colour a Minior with id at lat should get.
+func wantCore(id uint64, lat float64) uint16 {
+	switch roll := encounter.MiniorCoreRoll(id); {
+	case roll < 0.02:
 		return miniorGreen
+	case roll < 0.05:
+		return miniorYellow
+	case lat < 0:
+		return miniorBlue
+	default:
+		return miniorRed
 	}
-	return miniorYellow
 }
 
 func assertMiniorCore(t *testing.T, p *Pokemon) {
 	t.Helper()
-	if p.IsDitto || p.PokemonId != miniorId || p.Form.ValueOrZero() != wantCore(uint64(p.Id)) ||
+	want := wantCore(uint64(p.Id), p.Lat)
+	if p.IsDitto || p.PokemonId != miniorId || p.Form.ValueOrZero() != want ||
 		p.DisplayPokemonId.ValueOrZero() != uint16(miniorId) || p.DisplayPokemonForm.ValueOrZero() != miniorMeteor {
-		t.Fatalf("want form %d shown as %d/%d, got %+v", wantCore(uint64(p.Id)), miniorId, miniorMeteor, p.PokemonData)
+		t.Fatalf("want form %d shown as %d/%d, got %+v", want, miniorId, miniorMeteor, p.PokemonData)
 	}
 }
 
 func TestMeteorSightingDerivesCore(t *testing.T) {
-	// Covers both colours of the default table.
-	for _, id := range []uint64{977401, findIdWithRollBelow(t, 0.05)} {
-		p := miniorTestPokemon()
-		p.Id = Uint64Str(id)
-		p.setPokemonDisplay(miniorId, meteorDisplay())
-		assertMiniorCore(t, p)
+	cases := []struct {
+		name     string
+		min, max float32
+		lat      float64
+		want     uint16
+	}{
+		{"green", 0, 0.02, 48.85, miniorGreen},
+		{"green south", 0, 0.02, -33.9, miniorGreen},
+		{"yellow", 0.02, 0.05, 48.85, miniorYellow},
+		{"yellow south", 0.02, 0.05, -33.9, miniorYellow},
+		{"red", 0.05, 1, 35.7, miniorRed},
+		{"red at equator", 0.05, 1, 0, miniorRed},
+		{"blue", 0.05, 1, -33.9, miniorBlue},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := miniorTestPokemon()
+			p.Id = Uint64Str(findIdWithRoll(t, c.min, c.max))
+			p.Lat = c.lat
+			p.setPokemonDisplay(miniorId, meteorDisplay())
+			if p.Form.ValueOrZero() != c.want {
+				t.Fatalf("form = %d, want %d", p.Form.ValueOrZero(), c.want)
+			}
+			assertMiniorCore(t, p)
+		})
 	}
 }
 
-func findIdWithRollBelow(t *testing.T, limit float32) uint64 {
+func findIdWithRoll(t *testing.T, min, max float32) uint64 {
 	t.Helper()
 	for id := uint64(1); id < 100000; id++ {
-		if encounter.MiniorCoreRoll(id) < limit {
+		if r := encounter.MiniorCoreRoll(id); r >= min && r < max {
 			return id
 		}
 	}
@@ -98,6 +126,14 @@ func TestMiniorCoreNotDerived(t *testing.T) {
 			t.Errorf("derived with derive_iv off: %+v", p.PokemonData)
 		}
 	})
+	t.Run("no location", func(t *testing.T) {
+		p := miniorTestPokemon()
+		p.Lat, p.Lon = 0, 0
+		p.setPokemonDisplay(miniorId, meteorDisplay())
+		if p.Form.ValueOrZero() != miniorMeteor || p.DisplayPokemonId.Valid {
+			t.Errorf("derived without a location: %+v", p.PokemonData)
+		}
+	})
 	t.Run("not the Meteor form", func(t *testing.T) {
 		p := miniorTestPokemon()
 		p.setPokemonDisplay(miniorId, &pogo.PokemonDisplayProto{Form: pogo.PokemonDisplayProto_MINIOR_YELLOW})
@@ -117,7 +153,7 @@ func TestDerivedMiniorCpUsesCoreForm(t *testing.T) {
 	p.Cp = null.Value[uint16]{}
 	p.recomputeCpIfNeeded(context.Background(), db.DbDetails{}, nil)
 
-	want, err := ohbem.Load().CalculateCp(int(miniorId), int(wantCore(uint64(p.Id))), 0, 10, 11, 12, 20)
+	want, err := ohbem.Load().CalculateCp(int(miniorId), int(wantCore(uint64(p.Id), p.Lat)), 0, 10, 11, 12, 20)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1918,8 +1918,10 @@ during a Ditto event.
 A wild Minior shows `MINIOR_METEOR` and turns into a core colour when
 caught. With `derive_iv` on, the colour is picked from the first
 `nextFloat()` of `java.util.Random` seeded with the encounter id (no xor),
-walked cumulatively over a hard-coded table (green 5%, then yellow 95%;
-`miniorCores` in `decoder/minior.go`). `form` is the core colour,
+walked cumulatively over a hard-coded table (green below 0.02, yellow below
+0.05, then the common core: red at latitude ≥ 0, blue south of the equator;
+`miniorCores` in `decoder/minior.go`). A Minior without a location is not
+derived. `form` is the core colour,
 `display_pokemon_id`/`display_pokemon_form` are Minior/`MINIOR_METEOR`.
 CP uses the core form's base stats, as the game does for the encounter and the
 caught Pokemon. PvP ranks the core form, plus `MINIOR_METEOR` (3380) entries at
