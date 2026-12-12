@@ -126,7 +126,7 @@ func rawJsonToProto(m *json.RawMessage) *string {
 }
 
 // jsonBytesToProto is rawJsonToProto for the named []byte passthrough types
-// (ApiGymGuardingPokemonRaw, ApiGymDefendersRaw).
+// (ApiGymGuardingPokemonRaw, ApiGymDefendersRaw, ApiFortImagesRaw).
 func jsonBytesToProto[T ~[]byte](b T) *string {
 	if len(b) == 0 {
 		return nil
@@ -178,6 +178,7 @@ func gymToProto(g *ApiGymResult) *pb.Gym {
 		Description:                g.Description,
 		DefendersJson:              jsonBytesToProto(g.Defenders),
 		RsvpsJson:                  rawJsonToProto(g.Rsvps),
+		ImagesJson:                 jsonBytesToProto(g.Images),
 	}
 }
 
@@ -260,6 +261,7 @@ func pokestopToProto(p *ApiPokestopResult) *pb.Pokestop {
 		ShowcaseRankingStandard:        p.ShowcaseRankingStandard,
 		ShowcaseExpiry:                 p.ShowcaseExpiry,
 		ShowcaseRankingsJson:           rawJsonToProto(p.ShowcaseRankings),
+		ImagesJson:                     jsonBytesToProto(p.Images),
 		Invasions:                      incidentsToProto(p.Invasions),
 	}
 }

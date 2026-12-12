@@ -179,6 +179,7 @@ type ApiGymResult struct {
 	Description            *string                  `json:"description" doc:"Description of the gym"`
 	Defenders              ApiGymDefendersRaw       `json:"defenders" doc:"Defender pokemon"`
 	Rsvps                  *json.RawMessage         `json:"rsvps" doc:"Raid RSVP data"`
+	Images                 ApiFortImagesRaw         `json:"images" doc:"Player-submitted photo gallery of the fort. Null until a gallery has been seen, or when it is empty."`
 }
 
 func buildGymResult(gym *Gym) ApiGymResult {
@@ -224,6 +225,7 @@ func buildGymResult(gym *Gym) ApiGymResult {
 		Description:            gym.Description.Ptr(),
 		Defenders:              gymDefendersRaw(gym.Defenders),
 		Rsvps:                  jsonRaw(gym.Rsvps),
+		Images:                 fortImagesRaw(gym.Images),
 	}
 }
 
