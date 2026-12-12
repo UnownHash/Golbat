@@ -133,3 +133,25 @@ func TestIntRejectionBranchActuallyFires(t *testing.T) {
 		}
 	}
 }
+
+func TestIntRollMatchesInt(t *testing.T) {
+	for seed := int64(0); seed < 1000; seed++ {
+		for _, bound := range []int32{1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 100} {
+			a, b := New(uint64(seed)), New(uint64(seed))
+			want := a.Int(bound)
+			got, roll := b.IntRoll(bound)
+			if got != want || *a != *b {
+				t.Fatalf("seed %d bound %d: IntRoll %d, Int %d (or state differs)", seed, bound, got, want)
+			}
+			var idx int32
+			if bound&(bound-1) == 0 {
+				idx = int32((int64(bound) * int64(roll)) >> 31)
+			} else {
+				idx = roll % bound
+			}
+			if idx != got {
+				t.Fatalf("seed %d bound %d: roll %d gives %d, want %d", seed, bound, roll, idx, got)
+			}
+		}
+	}
+}

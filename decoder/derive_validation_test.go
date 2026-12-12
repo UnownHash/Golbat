@@ -179,7 +179,7 @@ func callLogDerivationOutcomeWithEvidence(pokemon *Pokemon, scan *pokemonScan, o
 
 	var derivedMove1, derivedMove2 int32
 	if masterFileData := getMasterFileData(); masterFileData.Initialized {
-		if quick, charged, ok := movePoolsFor(masterFileData, int16(scan.Pokemon), int16(scan.Form)); ok {
+		if quick, charged, _, ok := movePoolsFor(masterFileData, int16(scan.Pokemon), int16(scan.Form)); ok {
 			quickIndex, chargedIndex := derived.MoveIndices(int32(len(quick)), int32(len(charged)))
 			derivedMove1 = int32(quick[quickIndex])
 			derivedMove2 = int32(charged[chargedIndex])

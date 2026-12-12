@@ -30,17 +30,26 @@ func (r *Random) Next(bits uint) uint32 {
 // path; every other bound uses the rejection loop, whose test is evaluated in
 // signed 32-bit arithmetic.
 func (r *Random) Int(bound int32) int32 {
+	val, _ := r.IntRoll(bound)
+	return val
+}
+
+// IntRoll is Int that also returns the Next(31) value the result was cut
+// from (the accepted one, after any rejections). Same values and state
+// advance as Int.
+func (r *Random) IntRoll(bound int32) (val, roll int32) {
 	if bound <= 0 {
 		panic("javarandom: bound must be positive")
 	}
 	if bound&(bound-1) == 0 {
-		return int32((int64(bound) * int64(r.Next(31))) >> 31)
+		roll = int32(r.Next(31))
+		return int32((int64(bound) * int64(roll)) >> 31), roll
 	}
 	for {
 		bits := int32(r.Next(31))
 		val := bits % bound
 		if bits-val+(bound-1) >= 0 {
-			return val
+			return val, bits
 		}
 	}
 }

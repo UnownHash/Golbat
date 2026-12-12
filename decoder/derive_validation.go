@@ -36,7 +36,11 @@ import (
 // moves included, and logged like any other only when it disagrees. An event
 // can pin a strong species' move or shift its level; those disagreements are
 // accepted on sight and kept in the log as the corpus for a later fix.
-func (pokemon *Pokemon) checkDerivation(scan *pokemonScan, size int32, move1 int32, move2 int32, path string, wasRollMarked bool, hadDetectEvidence bool) {
+//
+// It returns what it computed (see derivationCheck) for the derivation
+// events log; the counters and logging above do not depend on the caller
+// using it.
+func (pokemon *Pokemon) checkDerivation(scan *pokemonScan, size int32, move1 int32, move2 int32, path string, wasRollMarked bool, hadDetectEvidence bool) derivationCheck {
 	encounterID := uint64(pokemon.Id)
 	boosted := scan.Weather != int32(pogo.GameplayWeatherProto_NONE)
 	derived := encounter.Derive(encounterID, boosted, scan.Strong, scan.Form)
@@ -165,6 +169,18 @@ func (pokemon *Pokemon) checkDerivation(scan *pokemonScan, size int32, move1 int
 			LoggedBecause:     loggedBecause,
 		})
 	}
+
+	return derivationCheck{
+		Observed: observed,
+		Derived:  derived.Values,
+		Opposite: oppositeValues,
+		SizeRoll: derived.SizeRoll,
+		Moves:    moves,
+		Move1:    move1,
+		Move2:    move2,
+		Branch:   branch,
+		Boosted:  boosted,
+	}
 }
 
 // dittoSignalConflict reports whether the three Ditto signals disagree, and
@@ -217,7 +233,11 @@ func derivationLogReasons(mismatch, moveOutOfPool bool, dittoConflict string) []
 // derivedMoveResult is derivedMoves' answer.
 type derivedMoveResult struct {
 	Move1, Move2           int32
+	QuickRoll, ChargedRoll int32 // raw Next(31) rolls the indices were cut from
 	QuickPool, ChargedPool []int
+	// PoolForm is the pools' identity (see movePoolsFor): the form whose
+	// masterfile entry supplied them, else 0.
+	PoolForm int16
 	// Resolved is false — and every other field its zero value — when the
 	// pools do not resolve at all: unknown species, an empty pool, or an
 	// uninitialized masterfile.
@@ -238,16 +258,19 @@ func derivedMoves(v *encounter.Draw, pokemonId, form int16) derivedMoveResult {
 	if !data.Initialized {
 		return derivedMoveResult{}
 	}
-	quick, charged, ok := movePoolsFor(data, pokemonId, form)
+	quick, charged, poolForm, ok := movePoolsFor(data, pokemonId, form)
 	if !ok {
 		return derivedMoveResult{}
 	}
-	quickIndex, chargedIndex := v.MoveIndices(int32(len(quick)), int32(len(charged)))
+	m := v.MoveDraw(int32(len(quick)), int32(len(charged)))
 	return derivedMoveResult{
-		Move1:       int32(quick[quickIndex]),
-		Move2:       int32(charged[chargedIndex]),
+		Move1:       int32(quick[m.QuickIndex]),
+		Move2:       int32(charged[m.ChargedIndex]),
+		QuickRoll:   m.QuickRoll,
+		ChargedRoll: m.ChargedRoll,
 		QuickPool:   quick,
 		ChargedPool: charged,
+		PoolForm:    poolForm,
 		Resolved:    true,
 	}
 }

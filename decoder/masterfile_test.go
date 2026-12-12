@@ -17,7 +17,7 @@ func TestMovePoolsForResolvesSpeciesLevelPools(t *testing.T) {
 		},
 	}
 
-	quick, charged, ok := movePoolsFor(data, 1, 0)
+	quick, charged, _, ok := movePoolsFor(data, 1, 0)
 	if !ok {
 		t.Fatal("expected pools to resolve for a known species with no form override")
 	}
@@ -45,7 +45,7 @@ func TestMovePoolsForFormOverridesBothLists(t *testing.T) {
 		},
 	}
 
-	quick, charged, ok := movePoolsFor(data, 1, 900)
+	quick, charged, _, ok := movePoolsFor(data, 1, 900)
 	if !ok {
 		t.Fatal("expected pools to resolve for a form overriding both lists")
 	}
@@ -81,7 +81,7 @@ func TestMovePoolsForChargedOnlyFormFallsBackToSpeciesQuick(t *testing.T) {
 		},
 	}
 
-	quick, charged, ok := movePoolsFor(data, growlithe, hisuianForm)
+	quick, charged, _, ok := movePoolsFor(data, growlithe, hisuianForm)
 	if !ok {
 		t.Fatal("expected pools to resolve for a charged-only form override")
 	}
@@ -98,7 +98,7 @@ func TestMovePoolsForChargedOnlyFormFallsBackToSpeciesQuick(t *testing.T) {
 func TestMovePoolsForUnknownSpecies(t *testing.T) {
 	data := MasterFileData{Initialized: true, Pokemon: map[int]MasterFilePokemon{}}
 
-	if _, _, ok := movePoolsFor(data, 9999, 0); ok {
+	if _, _, _, ok := movePoolsFor(data, 9999, 0); ok {
 		t.Fatal("expected ok=false for an unknown species")
 	}
 }
@@ -114,7 +114,7 @@ func TestMovePoolsForEmptyPool(t *testing.T) {
 		},
 	}
 
-	if _, _, ok := movePoolsFor(data, 1, 0); ok {
+	if _, _, _, ok := movePoolsFor(data, 1, 0); ok {
 		t.Fatal("expected ok=false when one pool is empty, even though the other resolved")
 	}
 }
@@ -148,7 +148,7 @@ func TestMovePoolsForEmptyFormListsFallBackToSpecies(t *testing.T) {
 
 	// The form's own lists are empty, so each falls back to the species level
 	// independently and the pools do resolve — the guard must not fire here.
-	quick, charged, ok := movePoolsFor(data, smeargle, emptyMovesForm)
+	quick, charged, _, ok := movePoolsFor(data, smeargle, emptyMovesForm)
 	if !ok {
 		t.Fatal("empty form lists must fall back to the species pools, not fail")
 	}
@@ -161,7 +161,7 @@ func TestMovePoolsForEmptyFormListsFallBackToSpecies(t *testing.T) {
 		Initialized: true,
 		Pokemon:     map[int]MasterFilePokemon{int(smeargle): {}},
 	}
-	if _, _, ok := movePoolsFor(bare, smeargle, emptyMovesForm); ok {
+	if _, _, _, ok := movePoolsFor(bare, smeargle, emptyMovesForm); ok {
 		t.Fatal("no pools anywhere must report ok=false; javarandom.Int panics on bound 0")
 	}
 }
@@ -179,7 +179,7 @@ func TestBundledMasterFileParses(t *testing.T) {
 	if err := loadMasterFileBytes(pogo.BundledMasterFile); err != nil {
 		t.Fatalf("the masterfile embedded in the binary does not load: %v", err)
 	}
-	if _, _, ok := movePoolsFor(getMasterFileData(), int16(pogo.HoloPokemonId_DITTO), 0); !ok {
+	if _, _, _, ok := movePoolsFor(getMasterFileData(), int16(pogo.HoloPokemonId_DITTO), 0); !ok {
 		t.Error("the bundled masterfile has no move pools for Ditto")
 	}
 }
