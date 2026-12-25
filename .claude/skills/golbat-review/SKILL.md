@@ -58,7 +58,9 @@ what to check. If the two disagree, CLAUDE.md wins and the skill needs a fix.
 | `fortid*.go`, any id parsing | §7 ids |
 | reloadable shared state (masterfile, geofences, config) | §12 reloads |
 | anything claiming a perf win | §14 performance |
-| tests / CI | §15 verification |
+| `main.go` HTTP/gRPC servers, `raw_limiter.go` | §2 workers (ingest bounds), §10 API |
+| tests / CI, `.golangci.yml`, `.github/workflows/` | §15 verification |
+| mechanical cleanups (lint fixes, conversion removal, renames) | §15 build variants; review autofix output as hand-written code |
 | architecture changes | §16 docs |
 
 ## Severity
@@ -92,6 +94,11 @@ allocator class (see §4), flagged for explicit maintainer approval, and the
 PR description must carry a "Pokemon record changes" section.
 
 ## What the linters already cover
+
+If the diff itself changes `.golangci.yml`, this section does not apply to
+it: review the lint-driven rewrites as you would any code, and run
+`golangci-lint config verify` and `golangci-lint run` at the version CI pins
+(`.github/workflows/lint.yml`).
 
 `.golangci.yml` runs errcheck, govet, staticcheck, unused, ineffassign,
 bodyclose, rowserrcheck, sqlclosecheck, errorlint, durationcheck,

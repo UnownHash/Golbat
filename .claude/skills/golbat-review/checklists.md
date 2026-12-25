@@ -219,6 +219,11 @@ edit this file, because a rule without its reason gets "simplified" away.
 - [ ] `api.md` is updated for any request or response change.
 - [ ] Scan limits and size caps still apply, and request input is
       validated before anything is allocated.
+- [ ] HTTP servers keep their hardening: `ReadHeaderTimeout` and
+      `IdleTimeout` are set on every `http.Server`. Request bodies are
+      deliberately not time-bounded, because `/raw` payloads from slow
+      devices can be large. Any new endpoint that accepts a body bounds its
+      size.
 
 ## §11 Geo
 
@@ -280,14 +285,20 @@ edit this file, because a rule without its reason gets "simplified" away.
 ## §15 Verification and tests
 
 - [ ] Behavior changes and bug fixes come with a test that **fails without
-      the fix**. Ask for it, or check it yourself by reverting the fix.
+      the fix**. Ask for it, or check it yourself by reverting the fix. To do
+      that without touching the author's checkout, extract a copy with
+      `git archive HEAD | tar -x -C <scratch dir>` and mutate the copy. Don't
+      add worktrees just for this.
 - [ ] Concurrency changes are run with targeted `-race` (`go test -race
       -run <Test> ./decoder/`). A whole-package `-race` run over `decoder/`
       has a known pre-existing failure in the station webhook test (it races
       the stats worker). Confirm against `origin/main` before attributing a
       race to the diff.
 - [ ] Both build tag sets compile and pass: `-tags go_json` and
-      `-tags "go_json dbdebug"`. CI runs both against MariaDB.
+      `-tags "go_json dbdebug"`. CI runs both against MariaDB. If the diff
+      removes conversions or changes types, check that the types match in
+      **every** build variant. `grep -rl '^//go:build'` lists the variant
+      files; a proto variant tag, if present, can change field types.
 - [ ] Differential checks against a real database are SELECT-only.
 - [ ] Dependency freshness and upgrade questions are checked on a fresh
       `origin/main`, not on the feature branch.
