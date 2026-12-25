@@ -9,8 +9,8 @@ import (
 
 func (incident *Incident) updateFromPokestopIncidentDisplay(pokestopDisplay *pogo.PokestopIncidentDisplayProto) {
 	incident.SetId(pokestopDisplay.IncidentId)
-	incident.SetStartTime(int64(pokestopDisplay.IncidentStartMs / 1000))
-	incident.SetExpirationTime(int64(pokestopDisplay.IncidentExpirationMs / 1000))
+	incident.SetStartTime(pokestopDisplay.IncidentStartMs / 1000)
+	incident.SetExpirationTime(pokestopDisplay.IncidentExpirationMs / 1000)
 	incident.SetDisplayType(int16(pokestopDisplay.IncidentDisplayType))
 	if (incident.Character == int16(pogo.EnumWrapper_CHARACTER_DECOY_GRUNT_MALE) || incident.Character == int16(pogo.EnumWrapper_CHARACTER_DECOY_GRUNT_FEMALE)) && incident.Confirmed {
 		log.Debugf("Incident has already been confirmed as a decoy: %s", incident.Id)
@@ -49,8 +49,8 @@ func (incident *Incident) updateFromStartIncidentOut(proto *pogo.StartIncidentOu
 		incident.Character == int16(pogo.EnumWrapper_CHARACTER_DECOY_GRUNT_FEMALE) {
 		incident.SetConfirmed(true)
 	}
-	incident.SetStartTime(int64(proto.Incident.GetCompletionDisplay().GetIncidentStartMs() / 1000))
-	incident.SetExpirationTime(int64(proto.Incident.GetCompletionDisplay().GetIncidentExpirationMs() / 1000))
+	incident.SetStartTime(proto.Incident.GetCompletionDisplay().GetIncidentStartMs() / 1000)
+	incident.SetExpirationTime(proto.Incident.GetCompletionDisplay().GetIncidentExpirationMs() / 1000)
 }
 
 // updateFromBattleState fills the lineup slots from a Nebula get-state response.

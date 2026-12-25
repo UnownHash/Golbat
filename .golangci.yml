@@ -16,6 +16,18 @@ linters:
     - ineffassign
     - staticcheck
     - unused
+    # Resource-leak guards (clean today; keep them that way).
+    - bodyclose
+    - rowserrcheck
+    - sqlclosecheck
+    # Bug-shaped patterns.
+    - errorlint
+    - durationcheck
+    - copyloopvar
+    - makezero
+    - wastedassign
+    # Cheap hygiene.
+    - unconvert
 
   settings:
     errcheck:

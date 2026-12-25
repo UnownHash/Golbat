@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -1070,7 +1071,7 @@ func getPlayerRecord(db db.DbDetails, name string, friendshipId string, friendCo
 		name,
 	)
 	getStatsCollector().IncDbQuery("select player_name", err)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		if friendshipId != "" {
 			err = db.GeneralDb.Get(&player,
 				`
@@ -1093,7 +1094,7 @@ func getPlayerRecord(db db.DbDetails, name string, friendshipId string, friendCo
 			getStatsCollector().IncDbQuery("select player_friend_code", err)
 		}
 
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		} else if err != nil {
 			return nil, err

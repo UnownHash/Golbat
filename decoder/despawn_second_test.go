@@ -103,7 +103,7 @@ func TestTappableSetExpireTimestampUsesAbsoluteSecondOfHour(t *testing.T) {
 	ta.SetSpawnId(null.IntFrom(spawnID))
 	ta.setExpireTimestamp(context.Background(), db.DbDetails{}, now.UnixMilli())
 
-	if got := int64(ta.ExpireTimestamp.ValueOrZero()); got != wantExpiry {
+	if got := ta.ExpireTimestamp.ValueOrZero(); got != wantExpiry {
 		t.Fatalf("expiry = %d, want %d", got, wantExpiry)
 	}
 	if !ta.ExpireTimestampVerified {

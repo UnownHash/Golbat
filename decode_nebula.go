@@ -14,7 +14,7 @@ import (
 // mapped onto NebulaData) and then on the endpoint.
 func decodeNebula(ctx context.Context, endpoint string, nd *NebulaData) string {
 	start := time.Now()
-	result := ""
+	var result string
 	switch {
 	case nd.Invasion != nil:
 		switch endpoint {

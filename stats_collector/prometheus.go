@@ -2,6 +2,7 @@ package stats_collector
 
 import (
 	"database/sql"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -730,7 +731,7 @@ func (col *promCollector) IncDespawnPhaseDiverged() {
 func (col *promCollector) IncDbQuery(query string, err error) {
 	var status string
 
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		status = "error"
 	} else {
 		status = "success"

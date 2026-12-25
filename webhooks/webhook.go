@@ -121,7 +121,7 @@ func (wh *webhook) getPayload(collection webhookCollection) ([]byte, error) {
 func (wh *webhook) sendCollection(collection webhookCollection) error {
 	payload, err := wh.getPayload(collection)
 	if err != nil {
-		return fmt.Errorf("failed to generate payload: %s", err)
+		return fmt.Errorf("failed to generate payload: %w", err)
 	}
 
 	if payload == nil {
@@ -131,7 +131,7 @@ func (wh *webhook) sendCollection(collection webhookCollection) error {
 
 	req, err := http.NewRequest("POST", wh.url, bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("failed to create http request to %s: %s", wh.url, err)
+		return fmt.Errorf("failed to create http request to %s: %w", wh.url, err)
 	}
 
 	req.Header.Set("X-Golbat", "hey!")
@@ -142,7 +142,7 @@ func (wh *webhook) sendCollection(collection webhookCollection) error {
 	}
 	resp, err := wh.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to send webhook to %s: %s", wh.url, err)
+		return fmt.Errorf("failed to send webhook to %s: %w", wh.url, err)
 	}
 
 	defer func() {
@@ -163,7 +163,7 @@ func webhookFromConfigWebhook(configWh config.Webhook) (*webhook, error) {
 		err = errors.New("no scheme")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("invalid webhook url '%s': %s", urlStr, err)
+		return nil, fmt.Errorf("invalid webhook url '%s': %w", urlStr, err)
 	}
 
 	var typesWanted []WebhookType

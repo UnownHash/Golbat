@@ -197,8 +197,8 @@ func stationBattleFromProto(stationId FortId, battleDetail *pogo.BreadBattleDeta
 		BreadBattleSeed: battleDetail.GetBreadBattleSeed(),
 		StationId:       stationId,
 		BattleLevel:     int16(battleDetail.GetBattleLevel()),
-		BattleStart:     int64(battleDetail.GetBattleWindowStartMs() / 1000),
-		BattleEnd:       int64(battleDetail.GetBattleWindowEndMs() / 1000),
+		BattleStart:     battleDetail.GetBattleWindowStartMs() / 1000,
+		BattleEnd:       battleDetail.GetBattleWindowEndMs() / 1000,
 		Updated:         updated,
 	}
 	if pokemon := battleDetail.GetBattlePokemon(); pokemon != nil {

@@ -221,8 +221,8 @@ func TestRepopulateIvDerivesWhenOnlyTheOppositeScanIsStored(t *testing.T) {
 	// One real encounter, in the UNBOOSTED state.
 	p.scanHistory = []*pokemonScan{{
 		Weather: int32(pogo.GameplayWeatherProto_NONE),
-		Level:   int32(unboosted.Level), Attack: int32(unboosted.Attack),
-		Defense: int32(unboosted.Defense), Stamina: int32(unboosted.Stamina),
+		Level:   unboosted.Level, Attack: unboosted.Attack,
+		Defense: unboosted.Defense, Stamina: unboosted.Stamina,
 	}}
 	p.calculateIv(int64(unboosted.Attack), int64(unboosted.Defense), int64(unboosted.Stamina))
 	p.SetLevel(null.IntFrom(int64(unboosted.Level)))

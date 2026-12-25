@@ -179,13 +179,13 @@ func TestFortIdCompareMatchesStringOrder(t *testing.T) {
 	// even though 16 > 2.
 	ids = append(ids, ids[0][:32], ids[0][:32]+".1", ids[0][:32]+".2", ids[0][:32]+".16", ids[0][:32]+".99")
 
-	parsed := make([]FortId, len(ids))
-	for i, s := range ids {
+	parsed := make([]FortId, 0, len(ids)+1)
+	for _, s := range ids {
 		f, ok := ParseFortId(s)
 		if !ok {
 			t.Fatalf("ParseFortId(%q) failed", s)
 		}
-		parsed[i] = f
+		parsed = append(parsed, f)
 	}
 	// ParseFortId never produces the zero FortId (it's the None sentinel),
 	// but Compare still has to order it consistently with its string form:

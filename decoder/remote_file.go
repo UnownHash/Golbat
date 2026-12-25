@@ -63,7 +63,7 @@ func (r *remoteFile) ensure() (source string, err error) {
 	log.Warnf("%s: loading the cache %s failed: %v", r.name, r.cachePath, cacheErr)
 
 	if bundledErr := r.install(r.bundled); bundledErr != nil {
-		return "", fmt.Errorf("%s unavailable (fetch: %v, cache: %v, bundled: %w)", r.name, fetchErr, cacheErr, bundledErr)
+		return "", fmt.Errorf("%s unavailable (fetch: %w, cache: %w, bundled: %w)", r.name, fetchErr, cacheErr, bundledErr)
 	}
 	return "the copy bundled in the binary", nil
 }

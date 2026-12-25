@@ -23,7 +23,7 @@ func escapeLike(s string) string {
 
 func calculatePowerUpPoints(fortData *pogo.PokemonFortProto) (null.Int, null.Int) {
 	now := time.Now().Unix()
-	powerUpLevelExpirationMs := int64(fortData.PowerUpLevelExpirationMs) / 1000
+	powerUpLevelExpirationMs := fortData.PowerUpLevelExpirationMs / 1000
 	powerUpPoints := int64(fortData.PowerUpProgressPoints)
 	var powerUpLevel null.Int
 	powerUpEndTimestamp := null.NewInt(0, false)
@@ -121,10 +121,10 @@ func (gym *Gym) updateGymFromFort(fortId FortId, fortData *pogo.PokemonFortProto
 	}
 
 	if fortData.RaidInfo != nil {
-		gym.SetRaidEndTimestamp(null.IntFrom(int64(fortData.RaidInfo.RaidEndMs) / 1000))
-		gym.SetRaidSpawnTimestamp(null.IntFrom(int64(fortData.RaidInfo.RaidSpawnMs) / 1000))
+		gym.SetRaidEndTimestamp(null.IntFrom(fortData.RaidInfo.RaidEndMs / 1000))
+		gym.SetRaidSpawnTimestamp(null.IntFrom(fortData.RaidInfo.RaidSpawnMs / 1000))
 		gym.SetRaidSeed(null.IntFrom(fortData.RaidInfo.RaidSeed))
-		raidBattleTimestamp := int64(fortData.RaidInfo.RaidBattleMs) / 1000
+		raidBattleTimestamp := fortData.RaidInfo.RaidBattleMs / 1000
 
 		if gym.RaidBattleTimestamp.ValueOrZero() != raidBattleTimestamp {
 			// We are reporting a new raid, clear rsvp data
