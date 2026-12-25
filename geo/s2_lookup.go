@@ -90,8 +90,8 @@ func (l *S2CellLookup) SizeBytes() int64 {
 	size += int64(unsafe.Sizeof(l.cells))
 	size += int64(len(l.edgeCells)) * int64(unsafe.Sizeof(s2.CellID(0)))
 
-	for cellID, areas := range l.cells {
-		size += int64(unsafe.Sizeof(cellID))
+	for _, areas := range l.cells {
+		size += int64(unsafe.Sizeof(s2.CellID(0)))
 		size += int64(unsafe.Sizeof(areas))
 		for _, area := range areas {
 			size += int64(unsafe.Sizeof(area))

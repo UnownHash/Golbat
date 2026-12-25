@@ -2272,7 +2272,7 @@ func (pokemon *Pokemon) updatePokemonFromTappableEncounterProto(ctx context.Cont
 			})
 		}
 		// we don't know any despawn times from lured/fort tappables
-		pokemon.SetExpireTimestamp(null.IntFrom(int64(timestampMs)/1000 + int64(120)))
+		pokemon.SetExpireTimestamp(null.IntFrom(timestampMs/1000 + int64(120)))
 		pokemon.SetExpireTimestampVerified(false)
 	}
 	pokemon.setPokemonDisplay(int16(encounterData.Pokemon.PokemonId), encounterData.Pokemon.PokemonDisplay)

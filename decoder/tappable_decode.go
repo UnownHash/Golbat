@@ -169,7 +169,7 @@ func (ta *Tappable) setExpireTimestamp(ctx context.Context, db db.DbDetails, tim
 	ta.SetExpireTimestampVerified(false)
 	if ta.FortId.Valid() {
 		// we don't know any despawn times from lured/fort tappables
-		ta.SetExpireTimestamp(null.IntFrom(int64(timestampMs)/1000 + int64(120)))
+		ta.SetExpireTimestamp(null.IntFrom(timestampMs/1000 + int64(120)))
 	}
 }
 

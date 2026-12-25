@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -128,7 +129,7 @@ func main() {
 		return
 	}
 	err = m.Up()
-	if err != nil && err != migrate.ErrNoChange {
+	if err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		log.Fatal(err)
 		return
 	}
@@ -396,6 +397,10 @@ func main() {
 		// and a file descriptor indefinitely (net/http holds an open connection
 		// open until the client closes it otherwise).
 		IdleTimeout: 60 * time.Second,
+		// Bound the time a client may take to send request headers, so slow
+		// or stalled clients cannot pin connections open (Slowloris). Bodies
+		// are not bounded here: /raw payloads from slow devices can be large.
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	// Start the server in a goroutine, as it will block until told to shutdown.
@@ -423,7 +428,7 @@ func main() {
 	defer shutdownCancelFn()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		if err == context.DeadlineExceeded {
+		if errors.Is(err, context.DeadlineExceeded) {
 			log.Warn("http server drain timed out after 5s (in-flight requests dropped); continuing shutdown — write-behind flush and pokemon preservation still run")
 		} else {
 			log.Errorf("Error during http server shutdown: %s", err)

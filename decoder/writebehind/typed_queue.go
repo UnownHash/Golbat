@@ -2,6 +2,7 @@ package writebehind
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -352,7 +353,9 @@ func (q *TypedQueue[K, T]) flushBatchLocked(ctx context.Context) {
 		if err == nil {
 			break
 		}
-		if mysqlErr, ok := err.(*mysql.MySQLError); ok && mysqlErr.Number == mysqlDeadlock && attempt < deadlockRetries {
+		// errors.AsType, not a type assertion: the retry must survive any future
+		// %w wrapping in db.TimedOn or the flush functions.
+		if mysqlErr, ok := errors.AsType[*mysql.MySQLError](err); ok && mysqlErr.Number == mysqlDeadlock && attempt < deadlockRetries {
 			log.Warnf("Write-behind [%s] deadlock on attempt %d/%d (%d entries), retrying...", q.name, attempt+1, deadlockRetries, len(entries))
 			time.Sleep(time.Duration(50*(attempt+1)) * time.Millisecond)
 			continue

@@ -198,7 +198,7 @@ func (stop *Pokestop) updatePokestopFromQuestProto(questProto *pogo.FortSearchOu
 			infoData["item_type_ids"] = itemTypes
 		case pogo.QuestConditionProto_WITH_RAID_ELAPSED_TIME:
 			info := conditionData.GetWithElapsedTime()
-			infoData["time"] = int64(info.ElapsedTimeMs) / 1000
+			infoData["time"] = info.ElapsedTimeMs / 1000
 		case pogo.QuestConditionProto_WITH_WIN_GYM_BATTLE_STATUS:
 		case pogo.QuestConditionProto_WITH_SUPER_EFFECTIVE_CHARGE:
 		case pogo.QuestConditionProto_WITH_UNIQUE_POKESTOP:

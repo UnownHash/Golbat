@@ -939,7 +939,7 @@ func TestLogDerivationOutcomeDittoDetectRejectedWithBothBoostStatesInHistory(t *
 	wantLevel := cpMultiplierToLevel(cpMultiplier) // this round's own (unboosted) level
 
 	p := &Pokemon{PokemonData: PokemonData{Id: Uint64Str(eid)}}
-	p.PokemonId = int16(dittoDetectFixtureSpecies)
+	p.PokemonId = dittoDetectFixtureSpecies
 	p.SetSeenType(SeenTypeCodeEncounter)
 	p.SetWeather(null.IntFrom(int64(pogo.GameplayWeatherProto_NONE))) // this round: unboosted
 	p.scanHistory = []*pokemonScan{
@@ -989,7 +989,7 @@ func TestLogDerivationOutcomeDittoDetectNoEvidenceWithNoScanHistory(t *testing.T
 	const eid = uint64(313233343536)
 
 	p := &Pokemon{PokemonData: PokemonData{Id: Uint64Str(eid)}}
-	p.PokemonId = int16(dittoDetectFixtureSpecies)
+	p.PokemonId = dittoDetectFixtureSpecies
 	p.SetSeenType(SeenTypeCodeEncounter)
 	p.SetWeather(null.IntFrom(int64(pogo.GameplayWeatherProto_NONE)))
 
@@ -1043,7 +1043,7 @@ func TestLogDerivationOutcomeDittoDetectNoEvidenceWithSingleBoostStateHistory(t 
 	wantLevel := cpMultiplierToLevel(cpMultiplier) // this round's own (boosted) level
 
 	p := &Pokemon{PokemonData: PokemonData{Id: Uint64Str(eid)}}
-	p.PokemonId = int16(dittoDetectFixtureSpecies)
+	p.PokemonId = dittoDetectFixtureSpecies
 	p.SetSeenType(SeenTypeCodeEncounter)
 	p.SetWeather(null.IntFrom(int64(pogo.GameplayWeatherProto_PARTLY_CLOUDY))) // this round: boosted
 	p.scanHistory = []*pokemonScan{
